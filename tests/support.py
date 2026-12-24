@@ -42,19 +42,30 @@ class RealServer:
         self.token = self.add_token("admin", "admin")
         if tls:
             arguments += ("--tls-cert", str(tls / "cert.pem"), "--tls-key", str(tls / "key.pem"))
+        self._arguments = arguments
+        self.log: list[str] = []
+        self._start(listen)
+
+    def _start(self, listen: str) -> None:
         self._process = programs.start(
-            *("lobster", "serve", self.db, "--listen", listen, *arguments), stderr=programs.PIPE
+            *("lobster", "serve", self.db, "--listen", listen, *self._arguments),
+            stderr=programs.PIPE,
         )
         assert self._process.stderr
         found = re.search(r"https?://[0-9.:\[\]]+", self._process.stderr.readline())
         assert found
         self.url = found[0]
         self.port = int(self.url.rsplit(":", 1)[1])
-        self.log: list[str] = []
         self._reader = threading.Thread(
             target=lambda: self.log.extend(self._process.stderr), daemon=True
         )
         self._reader.start()
+
+    def restart(self) -> None:
+        """Ends the program without a warning, as a crash does, and starts it at its address."""
+        self._process.kill()
+        self._end()
+        self._start(f"127.0.0.1:{self.port}")
 
     def command(self, *arguments: object) -> str:
         return programs.run("lobster", *arguments)
@@ -64,10 +75,13 @@ class RealServer:
 
     def close(self) -> None:
         self._process.terminate()
+        self._end()
+        self._folder.cleanup()
+
+    def _end(self) -> None:
         self._process.wait(40)
         self._reader.join()
         self._process.stderr.close()
-        self._folder.cleanup()
 
 
 def with_check(data: bytes, value: bytes) -> bytes:
