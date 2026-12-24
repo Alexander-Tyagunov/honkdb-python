@@ -37,7 +37,7 @@ _ID = re.compile("0|[1-9][0-9]{0,18}")
 _NAME = re.compile(r"\w{1,255}")
 _PART = "[A-Za-z0-9!#$&^_.+-]{1,127}"
 _MEDIA_TYPE = re.compile(f"{_PART}/{_PART}(?:; ?charset=[A-Za-z0-9-]{{1,40}})?")
-_PARAM_TYPE = re.compile(
+PARAM_TYPE = re.compile(
     "string|int|float|decimal|bool|date|timestamp|appointment|choice|money [A-Z]{3}|link .+"
 )
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
@@ -93,7 +93,7 @@ def query(
     if params is not None:
         body["params"] = _params(params)
     if max_rows is not None:
-        body["max_rows"] = _whole(max_rows, "max_rows", least=0)
+        body["max_rows"] = whole(max_rows, "max_rows", least=0)
     if zone is not None:
         body["zone"] = zone
     return Request("query", "POST", "/v1/query", _decode.result, _json_body("query", body))
@@ -128,7 +128,7 @@ def _param(value: object) -> tuple[object] | None:
     kind = None
     if isinstance(value, Param):
         kind, value = value.type, value.value
-        if not isinstance(kind, str) or not _PARAM_TYPE.fullmatch(kind):
+        if not isinstance(kind, str) or not PARAM_TYPE.fullmatch(kind):
             raise ConfigError(
                 operation="query",
                 detail="the type of a Param is one of an answer, such as 'decimal', 'money EUR' or "
@@ -165,14 +165,16 @@ def _param(value: object) -> tuple[object] | None:
     return ({"type": kind, "value": plain},)
 
 
-def write(changes: Sequence[Mapping[str, Any]], reason: str | None) -> Request[WriteResult]:
-    body = _changes("write", changes, reason)
+def write(
+    changes: Sequence[Mapping[str, Any]], reason: str | None, operation: str = "write"
+) -> Request[WriteResult]:
+    body = _changes(operation, changes, reason)
     return Request(
-        "write",
+        operation,
         "POST",
         "/v1/write",
         _decode.write,
-        _json_body("write", body),
+        _json_body(operation, body),
         changes_data=True,
         can_retry=False,
     )
@@ -210,7 +212,7 @@ def history(
     numbers = {"id": id, "change": change, "before": before, "limit": limit}
     for name, value in numbers.items():
         if value is not None:
-            body[name] = _whole(value, name, least=0 if name == "id" else 1)
+            body[name] = whole(value, name, least=0 if name == "id" else 1)
     return Request(
         "history",
         "POST",
@@ -295,7 +297,7 @@ def is_up(operation: str) -> Request[bool]:
     return Request(operation, "GET", path, lambda _: True, has_token=False, is_look=True)
 
 
-def _whole(value: object, name: str, least: int = 1) -> int:
+def whole(value: object, name: str, least: int = 1) -> int:
     if type(value) is not int or not least <= value <= MAX_ID:
         raise ConfigError(detail=f"{name} must be a whole number from {least} to 2^63-1")
     return value
@@ -337,7 +339,7 @@ def _changes(
 def _file_target(operation: str, parts: Mapping[str, object]) -> str:
     encoded = []
     for name, value in parts.items():
-        text = str(_whole(value, "id")) if name == "id" else _encoded(value)
+        text = str(whole(value, "id")) if name == "id" else _encoded(value)
         if text is None:
             # The value stays out of the text: it can be the name of a private file.
             raise ConfigError(
@@ -400,6 +402,10 @@ def _json_body(operation: str, body: Mapping[str, Any]) -> bytes:
             detail="a value has no form in JSON. A datetime needs a time zone, a number must be "
             "finite, and each name in a dictionary must be a text",
         )
+    return checked_size(operation, data)
+
+
+def checked_size(operation: str, data: bytes) -> bytes:
     if len(data) > MAX_REQUEST:
         raise ConfigError("too_large", operation=operation, detail="a request can have 4 MiB")
     return data

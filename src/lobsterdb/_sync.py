@@ -12,7 +12,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from types import TracebackType
 from typing import Any, NoReturn, Self, TypeVar
 
-from . import _call, _decode, _requests
+from . import _call, _decode, _edit, _requests
 from ._http import Answer
 from ._model import (
     BackupResult,
@@ -23,6 +23,7 @@ from ._model import (
     Hidden,
     HistoryPage,
     LobsterError,
+    RecordChangedError,
     Result,
     WriteResult,
 )
@@ -246,6 +247,52 @@ class Client:
         it with :meth:`history`, when the database keeps one.
         """
         return self._run(_requests.write(changes, reason), timeout)
+
+    def edit(
+        self,
+        collection: str,
+        id: int,
+        fields: Sequence[str],
+        change: _edit.Change,
+        *,
+        reason: str | None = None,
+        timeout: float | None = None,
+    ) -> WriteResult | None:
+        """Changes one record, and never replaces the change of another program without a word.
+
+        The client reads ``fields``, gives them to ``change`` as a dictionary and saves what it
+        returns. When another program changed one of the fields since the read, the client reads
+        them again and runs ``change`` again, at most 5 times in total. Then you get
+        :class:`RecordChangedError`.
+
+        **``change`` can run up to 5 times. So it must not send a mail, charge money or do anything
+        else outside of the database.** Without fields or with ``None`` as its value, nothing is
+        saved, and the result is ``None``. For example
+        ``client.edit("bills", 7, ["status"], lambda bill: {"status": "paid"})``.
+        """
+        time_limit = self._limits.timeout if timeout is None else timeout
+        edit = _edit.Edit(collection, id, fields, change, reason, time_limit)
+        failure: BaseException | None = None
+        request = None
+        while failure is None:
+            try:
+                # The error of the function is not in the inner part. It can be of the same kind.
+                request = edit.write(self._run(edit.read(), edit.left()))
+                if request is None:
+                    return None
+                try:
+                    return self._run(request, edit.left())
+                except RecordChangedError as error:
+                    changed = error.with_traceback(None)
+                time.sleep(edit.wait(changed))
+            except LobsterError as error:
+                failure = error.with_traceback(None)
+            except BaseException as error:
+                # The traceback stays, because it shows the place in the function of the caller.
+                failure = error
+        # An error keeps the variables of its functions, so these must not have the data.
+        del edit, request, change
+        raise failure
 
     def dry_run(
         self, changes: Sequence[Mapping[str, Any]], *, timeout: float | None = None

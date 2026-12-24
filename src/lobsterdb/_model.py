@@ -121,7 +121,7 @@ def _rebuild(
 
 
 class ConfigError(LobsterError):
-    """The settings of the client or an argument are not valid. Nothing was sent."""
+    """The settings of the client or an argument are not valid. Nothing was changed."""
 
     default_code = "invalid_argument"
 
@@ -148,6 +148,16 @@ class RequestError(LobsterError):
     """The server refused the request. Nothing was saved."""
 
     default_code = "request_refused"
+
+
+class RecordChangedError(LobsterError):
+    """Another program changed the record after the read, so the server saved nothing.
+
+    The values in ``expected`` are not those of the record any more. Read the record again before
+    you decide what to write. The error has no values.
+    """
+
+    default_code = "record_changed"
 
 
 class BusyError(LobsterError):
