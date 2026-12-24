@@ -37,7 +37,7 @@ _ID = re.compile("0|[1-9][0-9]{0,18}")
 _NAME = re.compile(r"\w{1,255}")
 _PART = "[A-Za-z0-9!#$&^_.+-]{1,127}"
 _MEDIA_TYPE = re.compile(f"{_PART}/{_PART}(?:; ?charset=[A-Za-z0-9-]{{1,40}})?")
-_PARAM_TYPE = re.compile(
+PARAM_TYPE = re.compile(
     "string|int|float|decimal|bool|date|timestamp|appointment|choice|money [A-Z]{3}|link .+"
 )
 # More than the microseconds of Python, as in the text of a class with nanoseconds.
@@ -92,11 +92,11 @@ def query(
 ) -> Request[Result]:
     if not isinstance(text, str):
         raise ConfigError(operation="query", detail="the query must be a text")
-    body: dict[str, Any] = {"query": _exact(text)}
+    body: dict[str, Any] = {"query": exact(text)}
     if params is not None:
         body["params"] = _params(params)
     if max_rows is not None:
-        body["max_rows"] = _whole(max_rows, "max_rows", least=0)
+        body["max_rows"] = whole(max_rows, "max_rows", least=0)
     if zone is not None:
         body["zone"] = zone
     return Request("query", "POST", "/v1/query", _decode.result, _json_body("query", body))
@@ -131,13 +131,13 @@ def _param(value: object) -> tuple[object] | None:
     kind = None
     is_param = isinstance(value, Param)
     if isinstance(value, Param):
-        kind, value = _exact(value.type), value.value
+        kind, value = exact(value.type), value.value
     try:
-        value = _exact(value)
+        value = exact(value)
     except TypeError:
         return None
     if is_param:
-        if not isinstance(kind, str) or not _PARAM_TYPE.fullmatch(kind):
+        if not isinstance(kind, str) or not PARAM_TYPE.fullmatch(kind):
             raise ConfigError(
                 operation="query",
                 detail="the type of a Param is one of an answer, such as 'decimal', 'money EUR' or "
@@ -167,21 +167,23 @@ def _param(value: object) -> tuple[object] | None:
         return None
     try:
         plain = value if isinstance(value, str | int | float | None) else _plain(value)
-    except TypeError:
+    except (TypeError, OverflowError):
         return None
     if isinstance(plain, float) and not math.isfinite(plain):
         return None
     return ({"type": kind, "value": plain},)
 
 
-def write(changes: Sequence[Mapping[str, Any]], reason: str | None) -> Request[WriteResult]:
-    body = _changes("write", changes, reason)
+def write(
+    changes: Sequence[Mapping[str, Any]], reason: str | None, operation: str = "write"
+) -> Request[WriteResult]:
+    body = _changes(operation, changes, reason)
     return Request(
-        "write",
+        operation,
         "POST",
         "/v1/write",
         _decode.write,
-        _json_body("write", body),
+        _json_body(operation, body),
         changes_data=True,
         can_retry=False,
     )
@@ -215,11 +217,11 @@ def history(
         )
     body: dict[str, Any] = {}
     if collection is not None:
-        body["collection"] = collection = _exact(collection)
+        body["collection"] = collection = exact(collection)
     numbers = {"id": id, "change": change, "before": before, "limit": limit}
     for name, value in numbers.items():
         if value is not None:
-            body[name] = _whole(value, name, least=0 if name == "id" else 1)
+            body[name] = whole(value, name, least=0 if name == "id" else 1)
     return Request(
         "history",
         "POST",
@@ -251,7 +253,7 @@ def upload_file(
         media_type = "application/octet-stream"
     elif not isinstance(media_type, str) or not _MEDIA_TYPE.fullmatch(media_type):
         raise ConfigError(operation="upload_file", detail="the media type is not valid")
-    name = _exact(name)
+    name = exact(name)
     coded = _encoded(name)
     if coded is None or len(name.encode("utf-8")) > 255 or _is_bad_file_name(name):
         # The name stays out of the text, because it can be private.
@@ -266,7 +268,7 @@ def upload_file(
         _file_target("upload_file", {"collection": collection, "id": id, "field": field}),
         _decode.upload,
         data,
-        content_type=_exact(media_type),
+        content_type=exact(media_type),
         file_name=coded,
         changes_data=True,
         can_retry=False,
@@ -314,13 +316,13 @@ def is_up(operation: str) -> Request[bool]:
     return Request(operation, "GET", path, lambda _: True, has_token=False, is_look=True)
 
 
-def _whole(value: object, name: str, least: int = 1) -> int:
+def whole(value: object, name: str, least: int = 1) -> int:
     if type(value) is not int or not least <= value <= MAX_ID:
         raise ConfigError(detail=f"{name} must be a whole number from {least} to 2^63-1")
     return value
 
 
-def _exact(value: T) -> T:
+def exact(value: T) -> T:
     """Returns a value as one of the exact type of Python, when its class is made from this type.
 
     The checks and the request use this copy, so the server gets the checked value.
@@ -371,7 +373,7 @@ def _is_same(text: str, copy: datetime.date) -> bool:
 
 def _pairs(value: Mapping[Any, Any]) -> list[tuple[Any, Any]]:
     """Reads a dictionary one time."""
-    return [(_exact(name), part) for name, part in value.items()]
+    return [(exact(name), part) for name, part in value.items()]
 
 
 def _is_id(value: object) -> bool:
@@ -411,7 +413,7 @@ def _changes(
 def _file_target(operation: str, parts: Mapping[str, object]) -> str:
     encoded = []
     for name, value in parts.items():
-        text = str(_whole(value, "id")) if name == "id" else _encoded(value)
+        text = str(whole(value, "id")) if name == "id" else _encoded(value)
         if text is None:
             # The value stays out of the text: it can be the name of a private file.
             raise ConfigError(
@@ -423,7 +425,7 @@ def _file_target(operation: str, parts: Mapping[str, object]) -> str:
 
 
 def _encoded(value: object) -> str | None:
-    value = _exact(value)
+    value = exact(value)
     if not isinstance(value, str) or not 0 < len(value) <= 1024 or _CONTROL.search(value):
         return None
     try:
@@ -457,7 +459,7 @@ def _copied(value: object) -> object:
         if len(copy) != len(pairs) or not all(isinstance(name, str) for name in copy):
             raise TypeError
         return copy
-    return _exact(value)
+    return exact(value)
 
 
 def _copy(operation: str, value: T) -> T:
@@ -488,11 +490,15 @@ def _json_body(operation: str, body: Mapping[str, Any]) -> bytes:
             copy, ensure_ascii=False, allow_nan=False, separators=(",", ":"), default=_plain
         )
         data = text.encode("utf-8")
-    except (TypeError, ValueError, RecursionError):
+    except (TypeError, ValueError, OverflowError, RecursionError):
         # These errors can show the value, so they go away here.
         pass
     if data is None:
         raise _no_form(operation)
+    return checked_size(operation, data)
+
+
+def checked_size(operation: str, data: bytes) -> bytes:
     if len(data) > MAX_REQUEST:
         raise ConfigError("too_large", operation=operation, detail="a request can have 4 MiB")
     return data

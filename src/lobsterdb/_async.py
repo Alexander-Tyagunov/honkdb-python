@@ -11,7 +11,7 @@ from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from types import TracebackType
 from typing import Any, NoReturn, Self, TypeVar
 
-from . import _call, _decode, _requests
+from . import _call, _decode, _edit, _requests
 from ._http import Answer
 from ._model import (
     BackupResult,
@@ -22,6 +22,7 @@ from ._model import (
     Hidden,
     HistoryPage,
     LobsterError,
+    RecordChangedError,
     Result,
     UnknownOutcomeError,
     WriteResult,
@@ -226,6 +227,44 @@ class AsyncClient:
     ) -> WriteResult:
         """Saves all changes in one transaction, or none, see :meth:`lobsterdb.Client.write`."""
         return await self._run(_requests.write(changes, reason), timeout)
+
+    async def edit(
+        self,
+        collection: str,
+        id: int,
+        fields: Sequence[str],
+        change: _edit.Change,
+        *,
+        reason: str | None = None,
+        timeout: float | None = None,
+    ) -> WriteResult | None:
+        """Changes one record without the loss of another change, see :meth:`lobsterdb.Client.edit`.
+
+        ``change`` is a usual function and not an async one.
+        """
+        time_limit = self._limits.timeout if timeout is None else timeout
+        edit = _edit.Edit(collection, id, fields, change, reason, time_limit)
+        failure: BaseException | None = None
+        request = None
+        while failure is None:
+            try:
+                # The error of the function is not in the inner part. It can be of the same kind.
+                request = edit.write(await self._run(edit.read(), edit.left()))
+                if request is None:
+                    return None
+                try:
+                    return await self._run(request, edit.left())
+                except RecordChangedError as error:
+                    changed = error.with_traceback(None)
+                await asyncio.sleep(edit.wait(changed))
+            except LobsterError as error:
+                failure = error.with_traceback(None)
+            except BaseException as error:
+                # The traceback stays, because it shows the place in the function of the caller.
+                failure = error
+        # An error keeps the variables of its functions, so these must not have the data.
+        del edit, request, change
+        raise failure
 
     async def dry_run(
         self, changes: Sequence[Mapping[str, Any]], *, timeout: float | None = None

@@ -160,7 +160,7 @@ class Limits:
 
 def check_time(seconds: float, name: str = "timeout") -> float:
     is_number = isinstance(seconds, int | float) and not isinstance(seconds, bool)
-    # A very large whole number has no float.
+    # Before the change to a float, because a very large whole number has none.
     found = float(seconds) if is_number and 0 < seconds <= 3600 else 0.0
     if not 0 < found <= 3600:
         raise ConfigError(detail=f"{name} must be more than 0 and at most 3600 seconds")

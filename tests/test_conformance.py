@@ -27,8 +27,8 @@ MEMBERS = set("name method path token json parts headers raw times answer".split
 ANSWER_MEMBERS = set("status code json has lacks headers text same_as".split())
 # The client has no operation for these. A new address must be here or in ``action_of``.
 OTHER_PATHS = {"/v1/info", "/v1/schema", "/v1/export", "/v1/load", "/v1/none", "/metrics"}
-# All cases of these files are for such an address.
-OTHER_FILES = {"export", "hidden_schema", "load", "schema"}
+# The cases of these files need requests that a client cannot send, such as a load.
+OTHER_FILES = {"export", "hidden_schema", "labels", "load", "repeat", "schema"}
 # What the client fills in when the server leaves it out.
 EMPTY = {"types": {}, "defaults": [], "triggers": [], "defaults_complete": True}
 
@@ -50,6 +50,12 @@ def only(body: dict[str, Any], *names: str) -> dict[str, Any]:
     if not set(body) <= set(names):
         raise Left("a member that the client never sends")
     return body
+
+
+def number_of(id: Any) -> int:
+    if str(int(id)) != str(id):
+        raise Left("an id that the client never writes")
+    return int(id)
 
 
 def token_of(case: dict[str, Any], tokens: dict[str, str]) -> str:
@@ -104,7 +110,7 @@ def action_of(case: dict[str, Any]) -> Action:
     if path == "/v1/history":
         more = dict(only(body, "collection", "id", "change", "before", "limit"))
         if "id" in more:
-            more["id"] = int(more["id"])
+            more["id"] = number_of(more["id"])
         return lambda client: of_history(client.history(**more))
     raise AssertionError(f"no rule for the address {path}")
 
@@ -114,7 +120,7 @@ def file_action(case: dict[str, Any], method: str, query: str, headers: dict[str
     if [name for name, _ in parts] != ["collection", "id", "field"]:
         raise Left("an address that the client never writes")
     collection, id, field = (value for _, value in parts)
-    place = (collection, int(id), field)
+    place = (collection, number_of(id), field)
     if method == "GET":
         if headers:
             raise Left("a header that the client never sends")
@@ -245,7 +251,10 @@ def has_path(body: Any, path: str) -> bool:
     return True
 
 
-def kind_of(status: int) -> type[lobsterdb.LobsterError]:
+def kind_of(error: lobsterdb.LobsterError) -> type[lobsterdb.LobsterError]:
+    status = error.status or 0
+    if error.code == "record_changed":
+        return lobsterdb.RecordChangedError
     if status in (401, 403):
         return lobsterdb.AuthError
     if status in (429, 503):
@@ -293,6 +302,10 @@ def prepare(case: dict[str, Any], client_of: Callable[[dict], Any]) -> tuple[Any
         for name, value in case.get("headers", [])
         if name != "Lobster-Request-Check" or not re.fullmatch("[0-9a-f]{32}", value)
     ]
+    if case["name"].startswith("floats: ") and "parts" in case:
+        # Later cases need this change. The client writes the same number with fewer digits.
+        case["json"] = json.loads(body_of(case), parse_int=float)
+        case["headers"] = []
     # First the token, which takes its header out of the case.
     client = client_of(case)
     return client, action_of(case)
@@ -329,11 +342,13 @@ class Conformance(unittest.TestCase):
             return 200, action(client)
         except lobsterdb.ConfigError:
             # The client saw the problem before the server, which must refuse it too.
-            self.assertIn(case["answer"]["status"], (400, 413), case["name"])
+            # The server sees 0 as the id of a missing record.
+            refusals = (400, 404, 413) if "id=0&" in case["path"] else (400, 413)
+            self.assertIn(case["answer"]["status"], refusals, case["name"])
             return case["answer"]["status"], {}
         except lobsterdb.LobsterError as error:
             self.assertIsNotNone(error.status, f"{case['name']}: {error}")
-            self.assertIs(type(error), kind_of(error.status), case["name"])
+            self.assertIs(type(error), kind_of(error), case["name"])
             return error.status, of_error(error)
 
     def check(self, kind: Any, name: str) -> Counter[str]:

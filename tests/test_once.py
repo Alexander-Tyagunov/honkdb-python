@@ -9,11 +9,11 @@ import datetime
 import json
 import os
 import unittest
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from decimal import Decimal
 
 import lobsterdb
-from support import MARKER, OK, Attack, answer, both
+from support import MARKER, OK, Attack, answer, both, result
 
 OTHER = "other\r\nX: 1"
 SAVED = answer({"committed": True, "inserted_ids": [], "change": 2})
@@ -62,6 +62,21 @@ class Changing(dict):
 
     def items(self) -> list[tuple[object, object]]:
         return [(name, self._value(name)) for name in self]
+
+
+class Names(Sequence):
+    """A list that gives another name each time."""
+
+    def __init__(self, *names: str) -> None:
+        self.names, self.reads = names, 0
+
+    def __len__(self) -> int:
+        return len(self.names)
+
+    def __getitem__(self, at: int) -> str:
+        self.reads += 1
+        name = self.names[at]
+        return name if self.reads <= len(self.names) else OTHER
 
 
 class Params(Mapping):
@@ -181,6 +196,16 @@ class Once(Attack):
         with kind(server.url, MARKER) as client:
             client.query(Text("things"), Params(), zone=Text("UTC"))
             client.query("things", {Text("a"): Text("b"), "t": moment, "l": link, "n": Number(5)})
+            for moment in (datetime.datetime.min, datetime.datetime.max):
+                for hours in (-1, 1):
+                    zone = datetime.timezone(datetime.timedelta(hours=hours))
+                    if (moment.year == 1) == (hours == 1):
+                        late = moment.replace(tzinfo=zone)
+                        calls = [lambda m=late: client.query("a", {"t": m})]
+                        change = {"op": "insert", "collection": "a", "record": {"t": late}}
+                        calls.append(lambda c=change: client.write([c]))
+                        for call in calls:
+                            self.fails(lobsterdb.ConfigError, call)
         [first, second] = map(body_of, server.requests)
         self.assertEqual(first, {"query": "things", "params": {"a": 1}, "zone": "UTC"})
         params = {
@@ -234,6 +259,17 @@ class Once(Attack):
         for line in [f"Authorization: Bearer {MARKER}", *lines]:
             self.assertIn(f"\r\n{line}\r\n".encode(), request)
         self.assertEqual(path.reads, 1)
+
+    @both
+    def test_the_values_of_edit_are_the_checked_ones(self, kind) -> None:
+        read = answer(result([["7", "1"]], "int", "int", columns=["id", "n"]))
+        server = self.false(lambda one, _: read if b"/v1/query" in one else SAVED)
+        with kind(server.url, MARKER) as client:
+            client.edit(Text("a"), 7, Names("n"), lambda _: Changing({Text("n"): Number(2)}))
+        [query, write] = map(body_of, server.requests)
+        self.assertEqual(query["query"], "a | where id = $id | select id, n")
+        change = {"op": "update", "collection": "a", "id": 7, "expected": {"n": "1"}}
+        self.assertEqual(write, {"changes": [{**change, "record": {"n": 2}}]})
 
 
 if __name__ == "__main__":

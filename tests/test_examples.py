@@ -24,6 +24,7 @@ ADDRESS = re.compile(r'"https?://[^"]+"')
 ROLES = {
     "query.py": "read",
     "query_async.py": "read",
+    "edit.py": "write",
     "write.py": "write",
     "write_unknown.py": "write",
     "create_collection.py": "write",
@@ -85,8 +86,9 @@ class Examples(unittest.TestCase):
         files = {path.name: path.read_text() for path in EXAMPLES.iterdir() if path.is_file()}
         self.assertEqual(sorted(files), sorted(ROLES))
         self.assertEqual(sorted(blocks), sorted(files.values()))
-        self.assertEqual(CODE.findall(README), [files["query.py"], files["write.py"]])
-        for name in ("query.py", "write.py"):
+        shown = ("query.py", "edit.py", "write.py")
+        self.assertEqual(CODE.findall(README), [files[name] for name in shown])
+        for name in shown:
             self.assertEqual(answer_in(README, name), answer_in(GUIDE, name))
 
     def test_sdk_17_an_example_reads_its_token_from_outside(self) -> None:
@@ -100,7 +102,7 @@ class Examples(unittest.TestCase):
     def test_the_answers_are_those_of_the_guide(self) -> None:
         server = self.serve()
         tokens = {role: server.add_token(role, role) for role in ("read", "write")}
-        for name in ("query.py", "query_async.py", "errors.py", "write.py"):
+        for name in ("query.py", "query_async.py", "errors.py", "edit.py", "write.py"):
             with self.subTest(name):
                 output = self.run_example(name, server.url, tokens[ROLES[name]])
                 self.assertEqual(output, answer_in(GUIDE, name))

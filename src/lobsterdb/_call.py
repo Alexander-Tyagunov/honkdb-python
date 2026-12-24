@@ -21,6 +21,7 @@ from ._model import (
     ConnectionFailed,
     LobsterError,
     ProtocolError,
+    RecordChangedError,
     RequestError,
     RequestTimeout,
     ServerError,
@@ -52,6 +53,8 @@ def _refusal(request: Request[Any], answer: Answer) -> LobsterError:
         kind, code = RequestTimeout, code or "request_timeout"
     elif status in (429, 503):
         kind, code = BusyError, code or ("rate_limited" if status == 429 else None)
+    elif (status, code) == (409, "record_changed"):
+        kind = RecordChangedError
     elif status < 500:
         kind = RequestError
     elif status == 507:
