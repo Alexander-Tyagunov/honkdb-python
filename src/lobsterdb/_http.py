@@ -13,6 +13,11 @@ from ._model import ProtocolError
 
 MAX_HEAD = 32 << 10
 _MAX_EARLY = 4
+CHECK_FAILED = "request_check_failed"
+_CHECK_DETAIL = (
+    "the answer does not have the value of this request. "
+    "The server must support Lobster-Request-Check"
+)
 _STATUS = re.compile(rb"HTTP/1\.1 ([1-5][0-9]{2})(?: [\t\x20-\x7e\x80-\xff]*)?")
 _NAME = re.compile(rb"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
 _VALUE = re.compile(rb"[\t\x20-\x7e\x80-\xff]*")
@@ -31,6 +36,7 @@ _USUAL = {
     b"keep-alive",
     b"lobster-api-version",
     b"lobster-replayed",
+    b"lobster-request-check",
     b"lobster-request-id",
     b"retry-after",
     b"server",
@@ -41,6 +47,7 @@ _USUAL = {
     b"x-content-type-options",
 }
 _KEEP_ALIVE = re.compile(rb"timeout=[0-9]{1,5}(?:, ?max=[0-9]{1,5})?", re.IGNORECASE)
+_CHECK = b"lobster-request-check"
 _SINGLE = {b"content-length", b"transfer-encoding", b"content-type", b"content-encoding"}
 
 
@@ -49,15 +56,21 @@ def _wrong(detail: str) -> ProtocolError:
 
 
 class Answer:
-    """Takes bytes with :meth:`feed` until ``is_done``. No bytes mean the end of the connection."""
+    """Takes bytes with :meth:`feed` until ``is_done``. No bytes mean the end of the connection.
+
+    ``check`` is the random value of the request. An answer without it can be the one to another
+    request, so nothing of it is kept: no status, no header and no byte of the body.
+    """
 
     def __init__(
         self,
         max_body: int,
         max_values: int,
+        check: str,
         sink: Callable[[bytes], object] | None = None,
     ) -> None:
         self.max_values = max_values
+        self.check = check
         self.status = 0
         self.headers: dict[bytes, bytes] = {}
         self.is_done = False
@@ -113,21 +126,28 @@ class Answer:
         status = _STATUS.fullmatch(first)
         if status is None:
             raise _wrong("this is not an answer of HTTP/1.1")
-        self.status = int(status[1])
-        self.headers = {}
+        headers: dict[bytes, bytes] = {}
+        checks = []
+        is_double = False
         for line in lines:
             name, colon, value = line.partition(b":")
             name, value = name.lower(), value.strip(b" \t")
             if not colon or not _NAME.fullmatch(name) or not _VALUE.fullmatch(value):
                 raise _wrong("a header of the answer is not valid")
-            if name in self.headers and name in _SINGLE:
-                raise _wrong("the answer has a header two times")
-            self.headers[name] = value
-        if self.status < 200:
+            if name == _CHECK:
+                checks.append(value)
+            is_double = is_double or (name in headers and name in _SINGLE)
+            headers[name] = value
+        if status[1] < b"200":
             self._early += 1
-            if self.status == 101 or self._early > _MAX_EARLY:
+            if status[1] == b"101" or self._early > _MAX_EARLY:
                 raise _wrong("the answer does not start")
             return True
+        if checks != [self.check.encode("ascii")]:
+            raise ProtocolError(CHECK_FAILED, detail=_CHECK_DETAIL)
+        if is_double:
+            raise _wrong("the answer has a header two times")
+        self.status, self.headers = int(status[1]), headers
         # After any answer that LobsterDB does not send, the connection closes.
         self.can_reuse = len(self.headers) == len(lines) and self._is_usual()
         self._body_starts()

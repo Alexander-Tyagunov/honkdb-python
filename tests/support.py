@@ -68,11 +68,27 @@ class RealServer:
         self._folder.cleanup()
 
 
+def with_check(data: bytes, value: bytes) -> bytes:
+    """Adds the header to the first answer in the bytes that is not an early one."""
+    start = re.search(rb"HTTP/1\.1 [2-9][0-9]{2}[^\r\n]*\r\n", data)
+    if not start:
+        return data
+    line = b"Lobster-Request-Check: " + value + b"\r\n"
+    return data[: start.end()] + line + data[start.end() :]
+
+
+def check_of(request: bytes) -> bytes:
+    """The random value of a request."""
+    [value] = re.findall(rb"\r\nLobster-Request-Check: ([0-9a-f]{32})\r\n", request)
+    return value
+
+
 class FalseServer:
     """Gives each request to ``answer``, which returns bytes, or ``None`` to close.
 
     ``requests`` has the bytes of all complete requests, and ``connections`` counts the connections.
-    ``received`` also has the bytes that are no request, but only the first ones.
+    ``received`` also has the bytes that are no request, but only the first ones. The server adds
+    the random value of the request to each answer, but not when ``has_check`` is ``False``.
     """
 
     def __init__(
@@ -82,7 +98,9 @@ class FalseServer:
         extra: Callable[[socket.socket], None] | None = None,
         place: tuple[str, int] = ("127.0.0.1", 0),
         reads_body: bool = True,
+        has_check: bool = True,
     ) -> None:
+        self._has_check = has_check
         self._reads_body = reads_body
         self._answer = answer if callable(answer) else lambda *_: answer
         self._context, self._extra = context, extra
@@ -116,6 +134,8 @@ class FalseServer:
                 answer = self._answer(request, len(self.requests))
                 if answer is None:
                     break
+                if self._has_check:
+                    answer = with_check(answer, check_of(request))
                 connection.sendall(answer)
                 if self._extra:
                     self._extra(connection)

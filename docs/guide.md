@@ -91,7 +91,7 @@ asyncio.run(main())
 | `link customers` | `int`, the id | `Param("link customers", 981)` |
 | `date` | `str`, such as `2026-12-24` | `datetime.date` |
 | `timestamp` | `str` in UTC, such as `2026-12-24T04:33:42.5Z` | `datetime.datetime` with a time zone |
-| `appointment` | `str`, with the zone in brackets | `Param("appointment", "2027-05-03T09:00[Europe/Paris]")` |
+| `appointment` | `str`, with the zone in brackets | `Param("appointment", "2027-05-03T09:00:00[Europe/Paris]")` |
 | `file` | `dict` with `name`, `type` and `size` | not possible |
 | `json` | `dict`, `list`, `str`, `int`, `float`, `bool` or `None` | not possible |
 | null | `None` | `None` |
@@ -246,7 +246,7 @@ Each error of the client is a `LobsterError`.
 | `RequestError` | the server refused the request | no |
 | `BusyError` | the server is busy, or the token sent too many requests | no |
 | `ServerError` | the server failed. For a write, this is only a full disk | no |
-| `ProtocolError` | the answer is not one of this API, or it is too large | no |
+| `ProtocolError` | the answer is not one of this API, not one to this request, or too large | no |
 | `UnknownOutcomeError` | a write was sent, and there is no clear answer | **yes** |
 
 ```python
@@ -331,13 +331,27 @@ with db:
   system count, and the variable `SSL_CERT_FILE` can add another one. The name in the certificate must fit in each case.
 - The client uses no proxy, also when a variable such as `HTTPS_PROXY` names one. It follows no redirect.
 - `ready()` tells if the server can answer queries, and `health()` if it runs. They send no token. They are also `False`
-  when the client refuses the certificate. The error of a query tells the reason.
+  when the client refuses the certificate. The error of a query tells the reason. When a proxy answers instead of the
+  server, they give a `ProtocolError`, see [below](#an-answer-to-another-request).
 
 ### One connection for several requests
 
-The client uses a connection again. If a faulty server or proxy sends an answer that no request asked for, a reused
-connection can mix up answers. For a client shared by several users behind a proxy, turn on a new connection for every
-request: `reuse_connections=False`. This is slower.
+The client uses a connection again. With `reuse_connections=False`, it opens a new one for each request. This is
+slower.
+
+### An answer to another request
+
+Each request has a new random value in the header `Lobster-Request-Check`, and the server sends it back. The client
+compares it before it uses the status, a header or the body of the answer. When the value is missing, different or there
+two times, the client closes the connection. It sends a read one more time, on a new connection. If that fails too:
+
+- a read gives a `ProtocolError` with the code `request_check_failed`;
+- a write gives an `UnknownOutcomeError`, because the server can have saved it. The client does not send it again.
+
+**The server must support this header.** With an older one, each call fails like this. An answer that a proxy makes
+itself, for example with the status 502, has no value either, so the error does not show its status or its text.
+
+The value does not prove who the server is. Only `https` does.
 
 ## Limits
 
@@ -354,11 +368,11 @@ request: `reuse_connections=False`. This is slower.
 | Lists and objects inside of each other, in an answer | 128 levels |
 
 After a broken connection, or when the server is busy, the client sends a read again: at most two times, or `retries`
-times, and never after the end of `timeout`. These calls are never sent again:
+times, and never after the end of `timeout`. Other rules hold for these calls:
 
-- `write`, `dry_run`, `upload_file` and `backup`;
-- `health` and `ready`;
-- a read with the status 502 or 504, which comes from a proxy.
+- `write`, `dry_run`, `upload_file` and `backup` are never sent again.
+- `health` and `ready` are sent one more time at most, and only when the connection broke after the request went out, or
+  when the answer is one to another request. A busy server, or one that is not there, gives `False` at once.
 
 [SECURITY.md](https://github.com/Alexander-Tyagunov/LobsterDB/blob/main/SECURITY.md#what-lobsterdb-does-not-protect)
 says what LobsterDB does not protect.

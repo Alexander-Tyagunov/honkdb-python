@@ -56,19 +56,22 @@ class Request(Generic[T]):
     changes_data: bool = False
     has_token: bool = True
     can_retry: bool = True
+    # A look at the server. It must show a stopped or a busy server at once.
+    is_look: bool = False
     is_file: bool = False
     max_answer: int = MAX_ANSWER
 
     def __repr__(self) -> str:
         return f"Request({self.operation})"
 
-    def head(self, authority: str) -> bytes:
+    def head(self, authority: str, check: str) -> bytes:
         """Returns the head without the token and without the empty line at its end."""
         lines = [
             f"{self.method} {self.target} HTTP/1.1",
             f"Host: {authority}",
             "User-Agent: lobsterdb-python",
             "Accept-Encoding: identity",
+            f"Lobster-Request-Check: {check}",
         ]
         if self.body is not None:
             lines += [f"Content-Type: {self.content_type}", f"Content-Length: {len(self.body)}"]
@@ -285,7 +288,7 @@ def backup() -> Request[BackupResult]:
 def is_up(operation: str) -> Request[bool]:
     path = {"health": "/healthz", "ready": "/readyz"}[operation]
     # These need no token, so they do not get one.
-    return Request(operation, "GET", path, lambda _: True, has_token=False, can_retry=False)
+    return Request(operation, "GET", path, lambda _: True, has_token=False, is_look=True)
 
 
 def _whole(value: object, name: str, least: int = 1) -> int:

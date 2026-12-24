@@ -53,7 +53,7 @@ class Param:
 
     Most Python values need no ``Param``. It is for a type that Python does not have, such as
     ``Param("money EUR", "12.50")``, ``Param("link customers", 981)`` or
-    ``Param("appointment", "2027-05-03T09:00[Europe/Paris]")``. ``type`` has the same names as
+    ``Param("appointment", "2027-05-03T09:00:00[Europe/Paris]")``. ``type`` has the same names as
     ``types`` of an answer.
     """
 
@@ -166,7 +166,7 @@ class ServerError(LobsterError):
 
 
 class ProtocolError(LobsterError):
-    """The answer is not a valid answer of a LobsterDB server."""
+    """The answer is not one of a LobsterDB server, or not one to this request."""
 
     default_code = "invalid_answer"
 
@@ -244,7 +244,8 @@ class DryRunResult:
     """The types of the values below, by collection and field. A value without a type here is as the
     server wrote it."""
     records: list[dict[str, Any]] = field(repr=False)
-    """``collection``, ``id``, ``before`` and ``after``. A state is ``None`` without a record."""
+    """``collection``, ``id``, ``before`` and ``after``. A state is ``None`` without a record. A new
+    record has no ``id`` when the role of the token has rules for single records."""
     more: int
     """The number of changed records that are not in ``records``."""
     triggers: list[dict[str, Any]] = field(repr=False)

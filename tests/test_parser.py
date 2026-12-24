@@ -14,20 +14,25 @@ import lobsterdb
 from lobsterdb import ProtocolError
 from lobsterdb._decode import MAX_DEPTH, problem_of, read_json
 from lobsterdb._http import Answer
-from support import MARKER, Attack, both
+from support import MARKER, Attack, both, check_of
 
 MAX_VALUES = 2_000_000
 ROUNDS = int(os.environ.get("LOBSTER_ROUNDS", "20000"))
 SEED = int(os.environ.get("LOBSTER_SEED", "1"))
-FIRST = b"HTTP/1.1 200 OK\r\n"
+CHECK = "0123456789abcdef" * 2
+CHECK_LINE = f"Lobster-Request-Check: {CHECK}\r\n".encode()
+FIRST = b"HTTP/1.1 200 OK\r\n" + CHECK_LINE
 LENGTH = b"Content-Length: 5\r\n"
 CHUNKED = b"Transfer-Encoding: chunked\r\n"
 GOOD = {
     FIRST + LENGTH + b"\r\nhello": (200, b"hello"),
     FIRST + CHUNKED + b"\r\n3\r\nabc\r\n2;x\r\nde\r\n0\r\n\r\n": (200, b"abcde"),
     b"HTTP/1.1 100 Continue\r\n\r\n"
-    b"HTTP/1.1 503 Busy\r\nContent-Length: 0\r\nRetry-After: 5\r\n\r\n": (503, b""),
-    b"HTTP/1.1 304 No\r\n\r\n": (304, b""),
+    b"HTTP/1.1 503 Busy\r\n" + CHECK_LINE + b"Content-Length: 0\r\nRetry-After: 5\r\n\r\n": (
+        503,
+        b"",
+    ),
+    b"HTTP/1.1 304 No\r\n" + CHECK_LINE + b"\r\n": (304, b""),
 }
 HOSTILE = {
     "two lengths": FIRST + LENGTH + b"Content-Length: 6\r\n\r\nhello!",
@@ -39,14 +44,14 @@ HOSTILE = {
     "a line that continues": FIRST + LENGTH + b"X: a\r\n b\r\n\r\nhello",
     "a space before the colon": FIRST + b"Content-Length : 5\r\n\r\nhello",
     "LF after a header": FIRST + b"Content-Length: 5\nX: 1\r\n\r\nhello",
-    "LF after the first line": b"HTTP/1.1 200 OK\n" + LENGTH + b"\r\nhello",
+    "LF after the first line": b"HTTP/1.1 200 OK\n" + CHECK_LINE + LENGTH + b"\r\nhello",
     "LF after the size of a chunk": FIRST + CHUNKED + b"\r\n5\nhello\r\n0\r\n\r\n",
     "CR in a header": FIRST + b"X: a\rb\r\n" + LENGTH + b"\r\nhello",
-    "HTTP/1.0": b"HTTP/1.0 200 OK\r\n" + LENGTH + b"\r\nhello",
+    "HTTP/1.0": b"HTTP/1.0 200 OK\r\n" + CHECK_LINE + LENGTH + b"\r\nhello",
     "two types": FIRST + LENGTH + b"Content-Type: a\r\nContent-Type: b\r\n\r\nhello",
     "a long head": FIRST + b"X: " + b"a" * 33_000 + b"\r\n" + LENGTH + b"\r\nhello",
     "a length with a sign": FIRST + b"Content-Length: +5\r\n\r\nhello",
-    "an unknown status": b"HTTP/1.1 900 OK\r\n" + LENGTH + b"\r\nhello",
+    "an unknown status": b"HTTP/1.1 900 OK\r\n" + CHECK_LINE + LENGTH + b"\r\nhello",
 }
 
 
@@ -79,7 +84,7 @@ def strictly(data: bytes) -> tuple[int, bytes] | None:
 
 
 def parse(parts: list[bytes]) -> tuple[object, ...]:
-    answer = Answer(1000, 1000)
+    answer = Answer(1000, 1000, CHECK)
     try:
         for part in parts:
             if answer.is_done:
@@ -155,16 +160,18 @@ class Parser(Attack):
             CHUNKED + b"\r\n%x\r\n%s\r\n0\r\n\r\n",
         ):
             head = b"HTTP/1.1 400 No\r\nContent-Type: application/json\r\n"
-            head += b"Lobster-Api-Version: 1\r\n"
-            answers.append(lambda text, start=head + coding: start % (len(text), text))
+            head += b"Lobster-Api-Version: 1\r\nLobster-Request-Check: %s\r\n"
+            answers.append(
+                lambda check, text, start=head + coding: start % (check, len(text), text)
+            )
         # Each answer has its own number, so an answer with bytes of another one is found.
-        size = len(answers[1](body % 1000))
+        size = len(answers[1](b"0" * 32, body % 1000))
         jobs = [(make, cut) for make in answers for cut in range(1, size)]
         waiting = []
 
         def reply(request: bytes, count: int) -> bytes:
             make, cut = jobs[count - 1]
-            data = make(body % (1000 + count))
+            data = make(check_of(request), body % (1000 + count))
             waiting.append(data[cut:])
             return data[:cut]
 
@@ -172,7 +179,7 @@ class Parser(Attack):
             time.sleep(0.0005)
             connection.sendall(waiting.pop())
 
-        server = self.false(reply, extra=rest)
+        server = self.false(reply, extra=rest, has_check=False)
         with kind(server.url, MARKER) as client:
             for count in range(1, len(jobs) + 1):
                 error = self.fails(lobsterdb.RequestError, lambda: client.query("x"))

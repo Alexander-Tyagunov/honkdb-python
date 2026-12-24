@@ -359,7 +359,7 @@ class AsyncClient:
                     connection = await self._take(call)
                     request = call.request
                     secret = self._secret if request.has_token else None
-                    head = request.head(self._endpoint.authority)
+                    head = request.head(self._endpoint.authority, answer.check)
                     call.was_sent = True
                     await connection.exchange(head, secret, request.body or b"", answer)
                     is_good = call.accept(answer) and connection.has_sent_all(answer)
@@ -392,7 +392,7 @@ class AsyncClient:
         while self._idle:
             connection = self._idle.pop()
             is_new = time.monotonic() - connection.used_at < _call.IDLE_TIME
-            if is_new and connection.is_quiet():
+            if is_new and not call.needs_new and connection.is_quiet():
                 return connection
             connection.close()
         try:

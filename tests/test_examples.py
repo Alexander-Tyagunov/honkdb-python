@@ -53,6 +53,8 @@ def forward(port: int, request: bytes) -> bytes:
         assert length
         while len(body) < int(length[1]):
             body += connection.recv(65536)
+        # The false server in between adds the header again.
+        head = re.sub(rb"(?i)\r\nlobster-request-check: [0-9a-f]{32}", b"", head)
         return head + b"\r\n\r\n" + body
 
 

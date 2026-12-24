@@ -22,6 +22,7 @@ There is no release yet. Only the newest commit of the branch `main` gets correc
 - Values go to the server apart from the text of the query. The client has no function that builds the text of a query
   from values.
 - It limits the time of a call, and the size, the depth and the number of values of an answer.
+- It uses an answer only when it has the random value of its request, and refuses an answer to another request.
 - It never sends a write again.
 - The text of an error has no token, no address and no data.
 

@@ -8,7 +8,9 @@ its caller, so it writes the body again from that.
 
 from __future__ import annotations
 
+import hashlib
 import json
+import re
 import unittest
 from collections import Counter
 from collections.abc import Callable
@@ -285,6 +287,12 @@ def prepare(case: dict[str, Any], client_of: Callable[[dict], Any]) -> tuple[Any
         raise Left("raw")
     if case["path"].partition("?")[0] in OTHER_PATHS:
         raise Left("no operation for the address")
+    # The client sends a value of its own, and compares it.
+    case["headers"] = [
+        [name, value]
+        for name, value in case.get("headers", [])
+        if name != "Lobster-Request-Check" or not re.fullmatch("[0-9a-f]{32}", value)
+    ]
     # First the token, which takes its header out of the case.
     client = client_of(case)
     return client, action_of(case)
@@ -363,6 +371,10 @@ class Conformance(unittest.TestCase):
     def test_all_files(self, kind) -> None:
         names = sorted(path.stem for path in CASES.glob("*.json") if path.stem != "setup")
         self.assertTrue(names, f"{CASES} has no cases")
+        # A damaged copy could test less.
+        for line in (CASES / "SHA256SUMS").read_text().splitlines():
+            digest, name = line.split("  ")
+            self.assertEqual(hashlib.sha256((CASES / name).read_bytes()).hexdigest(), digest, name)
         for name in names:
             with self.subTest(file=name):
                 if name in OTHER_FILES:

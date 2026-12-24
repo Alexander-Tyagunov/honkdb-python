@@ -137,9 +137,8 @@ class Client:
     ``max_values`` limits the number of values in one answer, because many small values need far
     more memory than their text.
 
-    If a faulty server or proxy sends an answer that no request asked for, a reused connection can
-    mix up answers. For a client shared by several users behind a proxy, turn on a new connection
-    for every request: ``reuse_connections=False``. This is slower.
+    The client uses a connection again. With ``reuse_connections=False``, it opens a new one for
+    each request, which is slower.
     """
 
     # Without its fields, it is closed.
@@ -382,7 +381,7 @@ class Client:
         try:
             connection = self._take(call)
             request, secret = call.request, self._secret if call.request.has_token else None
-            head = request.head(self._endpoint.authority)
+            head = request.head(self._endpoint.authority, answer.check)
             call.was_sent = True
             connection.exchange(head, secret, request.body or b"", answer, call.end)
             self._give_back(connection, call.accept(answer))
@@ -418,7 +417,7 @@ class Client:
                     break
                 connection = self._idle.pop()
             is_new = time.monotonic() - connection.used_at < _call.IDLE_TIME
-            if is_new and connection.is_quiet():
+            if is_new and not call.needs_new and connection.is_quiet():
                 return connection
             connection.close()
         end = min(call.end, time.monotonic() + self._limits.connect_timeout)

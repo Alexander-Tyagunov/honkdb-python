@@ -6,13 +6,14 @@ import contextlib
 import os
 import random
 import re
+import secrets
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import Any, Generic, TypeVar
 
 from ._decode import request_id, server_error
-from ._http import Answer
+from ._http import CHECK_FAILED, Answer
 from ._model import (
     AuthError,
     BusyError,
@@ -93,7 +94,10 @@ class Call(Generic[T]):
         usual = limits.file_timeout if request.is_file else limits.timeout
         self.end = time.monotonic() + (usual if timeout is None else check_time(timeout))
         self.was_sent = False
-        self._retries = limits.retries if request.can_retry else 0
+        # After an answer to another request, the next attempt opens a connection of its own.
+        self.needs_new = False
+        most = 1 if request.is_look else limits.retries
+        self._retries = min(most, limits.retries) if request.can_retry else 0
         self._count = 0
         self._max_values = limits.max_values
         self._can_reuse = limits.reuse_connections
@@ -108,7 +112,9 @@ class Call(Generic[T]):
         return self.end - time.monotonic()
 
     def answer(self, sink: Callable[[bytes], object] | None = None) -> Answer:
-        return Answer(self.request.max_answer, self._max_values, sink)
+        # A new value for each attempt. Thus a late answer to the last one does not fit either.
+        check = secrets.token_hex(16)
+        return Answer(self.request.max_answer, self._max_values, check, sink)
 
     def accept(self, answer: Answer) -> bool:
         """Reads the value of a complete answer, before another request can get the connection.
@@ -131,7 +137,7 @@ class Call(Generic[T]):
         error = _refusal(self.request, answer)
         if self.request.changes_data and not _says_not_saved(answer):
             raise self._unknown(error)
-        if answer.status not in (429, 503):
+        if answer.status not in (429, 503) or self.request.is_look:
             raise error
         return self._wait(error, answer.headers.get(b"retry-after"))
 
@@ -150,8 +156,17 @@ class Call(Generic[T]):
         error.operation = self.request.operation
         if self.is_unknown:
             raise self._unknown(error)
+        if error.code == CHECK_FAILED and not self.needs_new:
+            self.needs_new = True
+            return self._wait(error, None)
         if not isinstance(error, ConnectionFailed) or error.code == "certificate_refused":
             raise error
+        if self.request.is_look:
+            # The server can close an idle connection at any time. Thus only a request that went out
+            # gets another attempt, and not one that found no server.
+            if not self.was_sent:
+                raise error
+            self.needs_new = True
         return self._wait(error, None)
 
     def _unknown(self, error: LobsterError) -> UnknownOutcomeError:

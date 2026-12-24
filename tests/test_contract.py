@@ -287,9 +287,7 @@ class Contract(Attack):
         self.assertEqual(set(requests), makers)
         for name, request in requests.items():
             route = request.method, request.target.split("?")[0]
-            # A health check must show the first failure, so it is never sent again.
-            expected = contract[route] and name != "is_up"
-            self.assertIs(request.can_retry, expected, name)
+            self.assertIs(request.can_retry, contract[route], name)
 
 
 if __name__ == "__main__":

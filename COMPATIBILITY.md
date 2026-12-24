@@ -1,7 +1,7 @@
 # Compatibility
 
 The client is for version 1 of the HTTP API of LobsterDB. The tests use a server of the commit
-`74d095e0aa5919ca8b28f1647ce701feb037b0a99406daeccd40a968667dfac8`, on macOS on a Mac with an Apple processor.
+`53f76d83ab85d01c16a49db8d714403e9bb116c5e588160e3fbdf5682c4ffc3b`, on macOS on a Mac with an Apple processor.
 
 | Version | All tests with this code |
 | --- | --- |
@@ -13,7 +13,9 @@ The client is for version 1 of the HTTP API of LobsterDB. The tests use a server
 
 ## Not tested
 
-- The conformance cases of LobsterDB. The folder `conformance` does not have them yet.
+- Some of the conformance cases of LobsterDB in `conformance`. The client has no way to send them, such as one with a
+  damaged request. The test prints how many it leaves out, and why.
 - Linux and Windows.
-- A server of another commit of LobsterDB.
+- A server of another commit of LobsterDB. An older one does not support `Lobster-Request-Check`, and the client refuses
+  its answers.
 - The free-threaded build of Python, and other implementations such as PyPy.

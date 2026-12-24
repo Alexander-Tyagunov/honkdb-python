@@ -4,7 +4,8 @@ The client talks to `lobster serve`. It has a normal and an async interface, and
 Python 3.11 or later and no other package.
 
 **There is no release yet.** The package is not published, and the names can change until then. The server needs version
-1 of the [HTTP API](https://github.com/Alexander-Tyagunov/LobsterDB/blob/main/docs/api/README.md).
+1 of the [HTTP API](https://github.com/Alexander-Tyagunov/LobsterDB/blob/main/docs/api/README.md) and must support its
+header `Lobster-Request-Check`. The client refuses the answers of other servers.
 
 ## Query
 
@@ -83,8 +84,6 @@ The client never sends a write again. After an `UnknownOutcomeError`, the change
 - For another computer, the address needs `https`. The client connects to `localhost` as 127.0.0.1, never ::1.
 - Use plain http only on the same computer, and start the server before the client. On a computer that other people use,
   don't leave a client running while the server is stopped.
-- For a client shared by several users behind a proxy, turn on a new connection for every request with
-  `reuse_connections=False`. The [guide](docs/guide.md#one-connection-for-several-requests) gives the reason.
 - Give the client a token with the smallest role that is sufficient.
 
 [SECURITY.md](SECURITY.md) says how to report a problem, and what the client does not protect.
