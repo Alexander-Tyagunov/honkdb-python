@@ -1,0 +1,439 @@
+"""The client for programs without asyncio."""
+
+from __future__ import annotations
+
+import os
+import queue
+import socket
+import ssl
+import threading
+import time
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from types import TracebackType
+from typing import Any, NoReturn, Self, TypeVar
+
+from . import _call, _decode, _requests
+from ._http import Answer
+from ._model import (
+    BackupResult,
+    ConfigError,
+    ConnectionFailed,
+    Download,
+    DryRunResult,
+    Hidden,
+    HistoryPage,
+    LobsterError,
+    Result,
+    WriteResult,
+)
+from ._settings import Endpoint, Limits, read_access, tls_context
+
+T = TypeVar("T")
+_READ = 256 << 10
+
+
+def certificate_refused(error: ssl.SSLCertVerificationError) -> ConnectionFailed:
+    detail = f"the certificate of the server is not valid (OpenSSL code {error.verify_code})"
+    return ConnectionFailed("certificate_refused", detail=detail)
+
+
+class _Connection:
+    def __init__(self, endpoint: Endpoint, tls: ssl.SSLContext | None, end: float) -> None:
+        self.used_at = 0.0
+        self._socket = _connect(endpoint, end)
+        try:
+            self._socket.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            if tls is not None:
+                self._socket.settimeout(_left(end))
+                self._socket = tls.wrap_socket(self._socket, server_hostname=endpoint.host)
+            elif self._socket.getpeername()[0] != endpoint.address:
+                raise ConfigError("invalid_url", detail="http is only for this computer")
+        except BaseException:
+            self.close()
+            raise
+
+    def exchange(self, head: bytes, secret: Hidden | None, body: bytes, answer: Answer,
+                 end: float) -> None:
+        self._socket.settimeout(_left(end))
+        # The token has no variable here, because a tool for errors can show the variables.
+        self._socket.sendall(head + (secret.reveal() if secret else b"") + b"\r\n" + body)
+        while not answer.is_done:
+            self._socket.settimeout(_left(end))
+            answer.feed(self._socket.recv(_READ))
+
+    def is_quiet(self) -> bool:
+        """Returns ``True`` when the server did not close and did not send anything."""
+        if isinstance(self._socket, ssl.SSLSocket) and self._socket.pending():
+            return False
+        try:
+            self._socket.settimeout(0)
+            # The method of the plain socket, because the one for TLS cannot look without reading.
+            socket.socket.recv(self._socket, 1, socket.MSG_PEEK)
+        except BlockingIOError:
+            return True
+        except OSError:
+            pass
+        return False
+
+    def close(self) -> None:
+        self._socket.close()
+
+
+def _left(end: float) -> float:
+    left = end - time.monotonic()
+    if left <= 0:
+        raise TimeoutError
+    return left
+
+
+def _find(endpoint: Endpoint, end: float) -> list[Any]:
+    """Asks the system for the addresses of a host, but only until ``end``."""
+    kind = socket.SOCK_STREAM
+    if endpoint.address is not None:
+        flags = socket.AI_NUMERICHOST
+        return socket.getaddrinfo(endpoint.address, endpoint.port, type=kind, flags=flags)
+    found: queue.SimpleQueue[list[Any] | OSError] = queue.SimpleQueue()
+
+    def ask() -> None:
+        try:
+            found.put(socket.getaddrinfo(endpoint.host, endpoint.port, type=kind))
+        except (OSError, UnicodeError):
+            found.put(OSError())
+
+    # The question to the DNS has no time limit of its own. A daemon thread can wait for it alone,
+    # and does not keep the program alive.
+    threading.Thread(target=ask, name="lobsterdb-dns", daemon=True).start()
+    try:
+        answer = found.get(timeout=_left(end))
+    except queue.Empty:
+        answer = TimeoutError()
+    if isinstance(answer, OSError):
+        raise answer
+    return answer
+
+
+def _connect(endpoint: Endpoint, end: float) -> socket.socket:
+    last: OSError = OSError()
+    for family, kind, protocol, _, address in _find(endpoint, end):
+        connection = socket.socket(family, kind, protocol)
+        try:
+            connection.settimeout(_left(end))
+            connection.connect(address)
+            return connection
+        except OSError as error:
+            connection.close()
+            last = error
+    raise last
+
+
+class Client:
+    """A client for one LobsterDB server. Threads can share it.
+
+    ``http`` works only for this computer. The client connects to ``localhost`` as 127.0.0.1, never
+    ::1. For ``https``, the client always checks the certificate: against the authorities of the
+    system, or only against those in the PEM file ``ca``. It follows no redirect and uses no proxy
+    from the environment.
+
+    ``max_values`` limits the number of values in one answer, because many small values need far
+    more memory than their text.
+
+    If a faulty server or proxy sends an answer that no request asked for, a reused connection can
+    mix up answers. For a client shared by several users behind a proxy, turn on a new connection
+    for every request: ``reuse_connections=False``. This is slower.
+    """
+
+    # Without its fields, it is closed.
+    _is_closed = True
+
+    def __init__(
+        self,
+        url: str,
+        token: str,
+        *,
+        ca: str | os.PathLike[str] | None = None,
+        timeout: float = 45.0,
+        file_timeout: float = 150.0,
+        connect_timeout: float = 5.0,
+        retries: int = 2,
+        max_connections: int = 10,
+        max_values: int = 2_000_000,
+        reuse_connections: bool = True,
+    ) -> None:
+        found = read_access(url, token)
+        # An error keeps the variables of this function, and a wrong address can have a password.
+        del url, token
+        if isinstance(found, ConfigError):
+            raise found
+        endpoint, secret = found
+        limits = Limits(
+            timeout,
+            file_timeout,
+            connect_timeout,
+            retries,
+            max_connections,
+            max_values,
+            reuse_connections,
+        )
+        if ca is not None and not endpoint.is_tls:
+            raise ConfigError("invalid_ca", detail="ca is only for https")
+        self._tls = tls_context(ca) if endpoint.is_tls else None
+        # The object gets its fields after all checks.
+        self._secret, self._endpoint, self._limits = secret, endpoint, limits
+        self._lock = threading.Lock()
+        self._places = threading.BoundedSemaphore(max_connections)
+        self._idle: list[_Connection] = []
+        self._process = os.getpid()
+        self._is_closed = False
+
+    def __repr__(self) -> str:
+        # A tool for errors can also show a client whose address was refused.
+        origin = self._endpoint.origin if hasattr(self, "_endpoint") else None
+        return f"Client({origin!r})"
+
+    def __reduce__(self) -> NoReturn:
+        raise TypeError("a client has a token and cannot be pickled or copied")
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(
+        self,
+        kind: type[BaseException] | None,
+        error: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        self.close()
+
+    def close(self) -> None:
+        """Closes the connections. Running operations finish first."""
+        if self._is_closed:
+            return
+        with self._lock:
+            self._is_closed = True
+            idle, self._idle = self._idle, []
+        for connection in idle:
+            connection.close()
+
+    def query(
+        self,
+        text: str,
+        params: Mapping[str, Any] | None = None,
+        *,
+        max_rows: int | None = None,
+        zone: str | None = None,
+        timeout: float | None = None,
+    ) -> Result:
+        """Runs a LobsterQuery.
+
+        The server gives 1,000 rows without ``max_rows``, and at most 100,000. Look at
+        ``result.stats.truncated`` to see if there are more.
+
+        Put each value into ``params`` and never into ``text``: a value there can never change the
+        meaning of the query. For example ``client.query("orders | where status = $s", {"s": s})``.
+        """
+        return self._run(_requests.query(text, params, max_rows, zone), timeout)
+
+    def write(
+        self,
+        changes: Sequence[Mapping[str, Any]],
+        *,
+        reason: str | None = None,
+        timeout: float | None = None,
+    ) -> WriteResult:
+        """Saves all changes in one transaction, or none.
+
+        The client never sends a write again by itself. After :class:`UnknownOutcomeError`, the
+        changes can be saved or not. To find out, give each write its own ``reason`` and look for
+        it with :meth:`history`, when the database keeps one.
+        """
+        return self._run(_requests.write(changes, reason), timeout)
+
+    def dry_run(
+        self, changes: Sequence[Mapping[str, Any]], *, timeout: float | None = None
+    ) -> DryRunResult:
+        """Checks the changes and shows each record before and after, but saves nothing."""
+        return self._run(_requests.dry_run(changes), timeout)
+
+    def describe(self, *, timeout: float | None = None) -> str:
+        """Returns the collections, fields, links and rules as text."""
+        return self._run(_requests.describe(), timeout)
+
+    def history(
+        self,
+        *,
+        collection: str | None = None,
+        id: int | None = None,
+        change: int | None = None,
+        before: int | None = None,
+        limit: int | None = None,
+        timeout: float | None = None,
+    ) -> HistoryPage:
+        """Shows who changed what: the last changes, those of one record, or one change.
+
+        ``types`` of the page has the types of the fields, and the values have them already.
+        """
+        return self._run(_requests.history(collection, id, change, before, limit), timeout)
+
+    def iter_history(self, *, page_size: int = 100) -> Iterator[dict[str, Any]]:
+        """Gives all changes, the newest first, and reads one page at a time."""
+        before = None
+        # An error keeps the variables of this function, and ``repr`` of a page shows no data.
+        while (page := self.history(before=before, limit=page_size)).entries:
+            yield from page.entries
+            before = _decode.next_page(page, before)
+
+    def upload_file(
+        self,
+        collection: str,
+        id: int,
+        field: str,
+        *,
+        name: str,
+        content: bytes,
+        media_type: str | None = None,
+        timeout: float | None = None,
+    ) -> int | None:
+        """Puts a file of at most 25 MiB in a field of a record. Returns the number of the change.
+
+        Without ``media_type``, the server looks at the ending of ``name``.
+        """
+        # No variable has the request, because an error keeps the variables of this function.
+        return self._run(
+            _requests.upload_file(collection, id, field, name, content, media_type), timeout
+        )
+
+    def download_file(
+        self,
+        collection: str,
+        id: int,
+        field: str,
+        *,
+        to: str | os.PathLike[str] | None = None,
+        timeout: float | None = None,
+    ) -> Download:
+        """Reads the file of a record, into the memory or into the new file ``to``.
+
+        ``to`` must not exist. Only this user can read it, and it goes away after an error.
+        """
+        if to is None:
+            return self._run(_requests.download_file(collection, id, field), timeout)
+        with _call.new_file(to) as start:
+            return _decode.without_content(
+                self._run(_requests.download_file(collection, id, field), timeout, start)
+            )
+
+    def backup(self, *, timeout: float | None = None) -> BackupResult:
+        """Makes a backup on the disk of the server. It needs a token with the role admin."""
+        return self._run(_requests.backup(), timeout)
+
+    def health(self, *, timeout: float | None = None) -> bool:
+        """Returns ``True`` when the program of the server runs. It sends no token."""
+        return self._is_up("health", timeout)
+
+    def ready(self, *, timeout: float | None = None) -> bool:
+        """Returns ``True`` when the server can answer queries. It sends no token."""
+        return self._is_up("ready", timeout)
+
+    def _is_up(self, operation: str, timeout: float | None) -> bool:
+        try:
+            return self._run(_requests.is_up(operation), timeout)
+        except LobsterError as error:
+            if isinstance(error, _call.NOT_UP):
+                return False
+            raise
+
+    def _run(
+        self,
+        request: _requests.Request[T],
+        timeout: float | None,
+        start: Callable[[], Callable[[bytes], object]] | None = None,
+    ) -> T:
+        call = _call.Call(request, timeout, self._limits)
+        failure: BaseException | None = None
+        while failure is None:
+            answer = call.answer(start() if start else None)
+            error = self._attempt(call, answer)
+            if error is not None and not isinstance(error, Exception):
+                failure = error
+                continue
+            # The error of the system is not active any more here. Thus it does not become the
+            # context of the new one, where its variables could show the token.
+            try:
+                wait = call.finish(answer) if error is None else call.failed(error)
+            except LobsterError as refused:
+                failure = refused.with_traceback(None)
+                continue
+            if not isinstance(wait, _call.Wait):
+                return wait
+            try:
+                time.sleep(wait.seconds)
+            except BaseException as stop:
+                failure = stop.with_traceback(None)
+        # An error keeps the variables of its functions, so these must not have the data.
+        del request, call, answer, error
+        raise failure
+
+    def _attempt(self, call: _call.Call[Any], answer: Answer) -> BaseException | None:
+        """Returns the error. Also Ctrl+C, so that its traceback does not have the request."""
+        stop: BaseException
+        if not self._places.acquire(timeout=max(call.left(), 0)):
+            return TimeoutError()
+        connection = None
+        try:
+            connection = self._take(call)
+            request, secret = call.request, self._secret if call.request.has_token else None
+            head = request.head(self._endpoint.authority)
+            call.was_sent = True
+            connection.exchange(head, secret, request.body or b"", answer, call.end)
+            self._give_back(connection, call.accept(answer))
+            return None
+        except ssl.SSLCertVerificationError as error:
+            stop = certificate_refused(error)
+        except Exception as error:
+            stop = error
+        except BaseException as error:
+            # Ctrl+C can come at any place. The connection then has a part of an answer.
+            stop = error.with_traceback(None)
+        finally:
+            self._places.release()
+        if connection is not None:
+            connection.close()
+        return stop
+
+    def _take(self, call: _call.Call[Any]) -> _Connection:
+        with self._lock:
+            if self._is_closed:
+                raise ConfigError("client_closed")
+            if self._process != os.getpid():
+                # After a fork, two processes would read from one connection, and one could get
+                # the data of the other.
+                for connection in self._idle:
+                    connection.close()
+                self._idle, self._process = [], os.getpid()
+        # A connection leaves the list alone. If one thread took them all to look for a good one,
+        # another thread would open more connections than the limit.
+        while True:
+            with self._lock:
+                if not self._idle:
+                    break
+                connection = self._idle.pop()
+            is_new = time.monotonic() - connection.used_at < _call.IDLE_TIME
+            if is_new and connection.is_quiet():
+                return connection
+            connection.close()
+        end = min(call.end, time.monotonic() + self._limits.connect_timeout)
+        try:
+            return _Connection(self._endpoint, self._tls, end)
+        except TimeoutError:
+            is_late = True
+        if is_late and call.left() > 0:
+            raise ConnectionFailed("connect_timeout")
+        raise TimeoutError
+
+    def _give_back(self, connection: _Connection, can_reuse: bool) -> None:
+        connection.used_at = time.monotonic()
+        with self._lock:
+            if can_reuse and not self._is_closed:
+                self._idle.append(connection)
+                return
+        connection.close()

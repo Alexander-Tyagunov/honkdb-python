@@ -1,0 +1,213 @@
+"""One operation with its attempts: which errors there are, and when to try again."""
+
+from __future__ import annotations
+
+import contextlib
+import os
+import random
+import re
+import time
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
+from typing import Any, Generic, TypeVar
+
+from ._decode import request_id, server_error
+from ._http import Answer
+from ._model import (
+    AuthError,
+    BusyError,
+    ConfigError,
+    ConnectionFailed,
+    LobsterError,
+    ProtocolError,
+    RequestError,
+    RequestTimeout,
+    ServerError,
+    UnknownOutcomeError,
+)
+from ._requests import Request
+from ._settings import Limits, check_time
+
+T = TypeVar("T")
+
+# The server closes an idle connection after 10 s.
+IDLE_TIME = 5.0
+_MAX_WAIT = 10.0
+# For a look at the server, these errors mean "no".
+NOT_UP = (BusyError, ConnectionFailed, RequestTimeout)
+
+
+def _refusal(request: Request[Any], answer: Answer) -> LobsterError:
+    status = answer.status
+    kind: type[LobsterError] = ServerError
+    code, message = server_error(answer)
+    if status < 400:
+        # Also the error for a redirect, which could take the token to another server.
+        kind, code = ProtocolError, "redirect_refused" if 300 <= status < 400 else None
+    elif status in (401, 403):
+        kind = AuthError
+        code = code or ("unauthorized" if status == 401 else None)
+    elif status == 408:
+        kind, code = RequestTimeout, code or "request_timeout"
+    elif status in (429, 503):
+        kind, code = BusyError, code or ("rate_limited" if status == 429 else None)
+    elif status < 500:
+        kind = RequestError
+    elif status == 507:
+        code = code or "disk_full"
+    return kind(
+        code,
+        operation=request.operation,
+        status=status,
+        request_id=request_id(answer),
+        server=message,
+    )
+
+
+def _says_not_saved(answer: Answer) -> bool:
+    """Is it an error of LobsterDB that says that nothing was saved?
+
+    A proxy between the client and the server can send the same status after the server saved the
+    data, so the status alone is not sufficient.
+    """
+    code, _ = server_error(answer)
+    if code is None or b"lobster-api-version" not in answer.headers:
+        return False
+    # With this code, another request with the same key can still save the data.
+    is_refused = 400 <= answer.status < 500 and code != "in_progress"
+    return is_refused or (answer.status, code) in ((503, "busy"), (507, "disk_full"))
+
+
+@dataclass(frozen=True, slots=True)
+class Wait:
+    """Tells the client to try again after this time."""
+
+    seconds: float
+
+
+class Call(Generic[T]):
+    """One operation with all its attempts. It decides if there is another one."""
+
+    def __init__(self, request: Request[T], timeout: float | None, limits: Limits) -> None:
+        self.request = request
+        usual = limits.file_timeout if request.is_file else limits.timeout
+        self.end = time.monotonic() + (usual if timeout is None else check_time(timeout))
+        self.was_sent = False
+        self._retries = limits.retries if request.can_retry else 0
+        self._count = 0
+        self._max_values = limits.max_values
+        self._can_reuse = limits.reuse_connections
+        self._value: T
+
+    @property
+    def is_unknown(self) -> bool:
+        """Did a write go out, so that only an answer can say if it is saved?"""
+        return self.request.changes_data and self.was_sent
+
+    def left(self) -> float:
+        return self.end - time.monotonic()
+
+    def answer(self, sink: Callable[[bytes], object] | None = None) -> Answer:
+        return Answer(self.request.max_answer, self._max_values, sink)
+
+    def accept(self, answer: Answer) -> bool:
+        """Reads the value of a complete answer, before another request can get the connection.
+
+        Returns ``True`` if the answer is a usual one from LobsterDB and the connection can have
+        another request.
+        """
+        can_reuse = self._can_reuse and answer.can_reuse
+        if answer.status != 200:
+            return can_reuse and server_error(answer)[0] is not None
+        self._value = self.request.decode(answer)
+        return can_reuse
+
+    def finish(self, answer: Answer) -> T | Wait:
+        """Returns the value, or the time until the next attempt, or raises an error."""
+        if answer.status == 200:
+            return self._value
+        error = _refusal(self.request, answer)
+        if self.request.changes_data and not _says_not_saved(answer):
+            raise self._unknown(error)
+        if answer.status not in (429, 503):
+            raise error
+        return self._wait(error, answer.headers.get(b"retry-after"))
+
+    def failed(self, source: Exception) -> Wait:
+        """Returns the time until the next attempt, or raises an error."""
+        if isinstance(source, LobsterError):
+            error = source
+        elif not isinstance(source, OSError):
+            # An answer that this package did not expect. After a write, the caller must also then
+            # get an error that says that the data is perhaps saved.
+            error = ProtocolError(detail="the answer is not readable")
+        else:
+            kind = RequestTimeout if isinstance(source, TimeoutError) else ConnectionFailed
+            # The text of the system can have an address, so only the name of the error stays.
+            error = kind(detail=type(source).__name__)
+        error.operation = self.request.operation
+        if self.is_unknown:
+            raise self._unknown(error)
+        if not isinstance(error, ConnectionFailed) or error.code == "certificate_refused":
+            raise error
+        return self._wait(error, None)
+
+    def _unknown(self, error: LobsterError) -> UnknownOutcomeError:
+        return UnknownOutcomeError(
+            operation=self.request.operation,
+            status=error.status,
+            detail=error.code,
+            request_id=error.request_id,
+            server=error.server_message(),
+        )
+
+    def _wait(self, error: LobsterError, retry_after: bytes | None) -> Wait:
+        if self._count >= self._retries:
+            raise error
+        wait = random.uniform(0, 0.1 * 2**self._count)
+        if retry_after is not None and re.fullmatch(rb"[0-9]{1,6}", retry_after):
+            # All waiting clients get the same number, so each adds its own part.
+            wait += int(retry_after)
+        if wait > _MAX_WAIT or wait >= self.left():
+            raise error
+        self._count += 1
+        return Wait(wait)
+
+
+@contextlib.contextmanager
+def new_file(to: str | os.PathLike[str]) -> Iterator[Callable[[], Callable[[bytes], object]]]:
+    """Makes a file that only this user can read, and removes it after an error.
+
+    An existing file or link is an error. The value starts the file again for each attempt.
+    """
+    code = None
+    try:
+        flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0)
+        out = os.fdopen(os.open(to, flags, 0o600), "wb")
+    except (OSError, TypeError, ValueError) as error:
+        code = "file_exists" if isinstance(error, FileExistsError) else "cannot_write"
+    if code is not None:
+        raise ConfigError(code, operation="download_file")
+
+    def put(part: bytes) -> None:
+        # Without this, a full disk here would look like a broken connection.
+        is_full = False
+        try:
+            out.write(part)
+        except OSError:
+            is_full = True
+        if is_full:
+            raise ConfigError("cannot_write", operation="download_file")
+
+    def start() -> Callable[[bytes], object]:
+        out.seek(0)
+        out.truncate()
+        return put
+
+    try:
+        with out:
+            yield start
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(to)
+        raise

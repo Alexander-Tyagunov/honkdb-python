@@ -1,0 +1,13 @@
+# The tool that builds the package. The package itself does not need it.
+#
+# pip would download the build tool again without its hash, so build without pip. In this folder,
+# with a new virtual environment that is active:
+#
+#   pip install --require-hashes --only-binary :all: --no-deps -r requirements-build.txt
+#   python tests/build.py dist
+#
+# The second command makes a wheel and an sdist, and refuses them when they have another file than
+# those of its list.
+
+flit_core==4.2.0 \
+    --hash=sha256:2bee22dc8ba89c2e35b4e1ad575e596aac945c85672dd8f3cad21b629036e044
