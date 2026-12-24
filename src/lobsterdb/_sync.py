@@ -72,8 +72,9 @@ class _Connection:
             socket.socket.recv(self._socket, 1, socket.MSG_PEEK)
         except BlockingIOError:
             return True
-        except OSError:
-            pass
+        except OSError as error:
+            if _call.is_of_program(error):
+                raise
         return False
 
     def close(self) -> None:
@@ -123,6 +124,8 @@ def _connect(endpoint: Endpoint, end: float) -> socket.socket:
             return connection
         except OSError as error:
             connection.close()
+            if _call.is_of_program(error):
+                raise
             last = error
     raise last
 
@@ -280,8 +283,7 @@ class Client:
         ``client.edit("bills", 7, ["status"], lambda bill: {"status": "paid"})``.
         """
         time_limit = self._limits.timeout if timeout is None else timeout
-        has_keys = self._limits.write_keys
-        edit = _edit.Edit(collection, id, fields, change, reason, time_limit, has_keys)
+        edit = _edit.Edit(collection, id, fields, change, reason, time_limit)
         failure: BaseException | None = None
         request = None
         while failure is None:
@@ -415,13 +417,14 @@ class Client:
                     error = self._attempt(call, answer)
                     # The error of the system is not active any more here. Thus it does not become
                     # the context of the new one, where its variables could show the token.
-                    if error is None or isinstance(error, Exception):
+                    is_stop = error is not None and _call.is_of_program(error)
+                    if error is None or (isinstance(error, Exception) and not is_stop):
                         wait = call.finish(answer) if error is None else call.failed(error)
                         if not isinstance(wait, _call.Wait):
                             return wait
                         time.sleep(wait.seconds)
                         continue
-                failure = error
+                failure = error.with_traceback(None)
             except BaseException as stop:
                 # Also Ctrl+C, which can come at any place.
                 failure = stop.with_traceback(None)
@@ -494,7 +497,9 @@ class Client:
         end = min(call.end, time.monotonic() + self._limits.connect_timeout)
         try:
             return _Connection(self._endpoint, self._tls, end)
-        except TimeoutError:
+        except TimeoutError as error:
+            if _call.is_of_program(error):
+                raise
             is_late = True
         if is_late and call.left() > 0:
             raise ConnectionFailed("connect_timeout")

@@ -245,8 +245,7 @@ class AsyncClient:
         ``change`` is a usual function and not an async one.
         """
         time_limit = self._limits.timeout if timeout is None else timeout
-        has_keys = self._limits.write_keys
-        edit = _edit.Edit(collection, id, fields, change, reason, time_limit, has_keys)
+        edit = _edit.Edit(collection, id, fields, change, reason, time_limit)
         failure: BaseException | None = None
         request = None
         while failure is None:
@@ -374,8 +373,9 @@ class AsyncClient:
                 continue
             answer = call.answer(start() if start else None)
             error = await self._attempt(call, answer)
-            if error is not None and not isinstance(error, Exception):
-                failure = error
+            is_stop = error is not None and _call.is_of_program(error)
+            if error is not None and (is_stop or not isinstance(error, Exception)):
+                failure = error.with_traceback(None)
                 continue
             # The error of the system is not active any more here. Thus it does not become the
             # context of the new one, where its variables could show the token.
@@ -456,8 +456,9 @@ class AsyncClient:
         try:
             async with asyncio.timeout(self._limits.connect_timeout):
                 return await self._connect()
-        except TimeoutError:
-            pass
+        except TimeoutError as error:
+            if _call.is_of_program(error):
+                raise
         raise ConnectionFailed("connect_timeout")
 
     async def _connect(self) -> _Connection:

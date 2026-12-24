@@ -15,6 +15,7 @@ FILES = [
     "__init__.py",
     "_async.py",
     "_call.py",
+    "_clock.py",
     "_decode.py",
     "_edit.py",
     "_http.py",

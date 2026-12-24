@@ -10,6 +10,7 @@ import json
 import re
 import secrets
 import signal
+import socket
 import threading
 import time
 import traceback
@@ -18,7 +19,7 @@ from collections.abc import Callable
 from unittest import mock
 
 import lobsterdb
-from lobsterdb import _keys
+from lobsterdb import _call, _clock
 from support import MARKER, WRITE, Attack, FalseServer, answer, both, result, silence
 
 KEY = re.compile(rb"\r\nIdempotency-Key: ([^\r\n]*)\r\n")
@@ -68,8 +69,8 @@ class Clock:
     def __init__(self) -> None:
         self.steady = self.wall = 0.0
 
-    def now(self) -> _keys.Moment:
-        return _keys.Moment(time.monotonic() + self.steady, time.time() + self.wall)
+    def now(self) -> _clock.Moment:
+        return _clock.Moment(time.monotonic() + self.steady, time.time() + self.wall)
 
 
 class Base(Attack):
@@ -91,7 +92,7 @@ class Base(Attack):
 
     def clock(self) -> Clock:
         clock = Clock()
-        patch = mock.patch.object(_keys, "now", clock.now)
+        patch = mock.patch.object(_clock, "now", clock.now)
         patch.start()
         self.addCleanup(patch.stop)
         return clock
@@ -364,45 +365,119 @@ class Keys(Base):
         self.assertEqual(kinds_of(server), "iW")
         self.assertEqual(caught.exception.__notes__, ["write: unknown_outcome"])
 
-    def test_a_signal_gets_no_repeat(self) -> None:
-        class Stop(Exception):
-            pass
+    def raise_on_signal(self, error: BaseException) -> None:
+        def stop(_number: int, _frame: object) -> None:
+            raise error
 
-        def send(kind: type[BaseException]) -> None:
-            def stop(*_: object) -> None:
-                raise kind
+        self.addCleanup(signal.signal, signal.SIGUSR1, signal.signal(signal.SIGUSR1, stop))
 
-            self.addCleanup(signal.signal, signal.SIGUSR1, signal.signal(signal.SIGUSR1, stop))
+    def check_stop(self, error: BaseException, action: Callable[[], object], notes: object) -> None:
+        # assertRaises would remove the traceback.
+        found = None
+        try:
+            action()
+        except BaseException as stop:
+            found = stop
+            self.assertNotIn(MARKER, self.variables_of(stop))
+        self.assertIs(found, error)
+        self.assertEqual(getattr(error, "__notes__", []), notes)
 
+    def test_an_error_after_a_signal_gets_no_repeat(self) -> None:
         def slow() -> None:
             signal.pthread_kill(threading.main_thread().ident, signal.SIGUSR1)
-            time.sleep(0.3)
+            time.sleep(0.2)
 
         note = ["write: unknown_outcome"]
-        for writes, infos, kinds, notes in (
-            ([SAVED], [slow], "i", []),
-            ([slow], [INFO], "iW", note),
-            ([lambda: None, SAVED], [INFO, slow], "iWi", note),
-            ([lambda: None, slow], [INFO], "iWiW", note),
+        cases = (
+            (True, [SAVED], [slow], "i", []),
+            (True, [slow], [INFO], "iW", note),
+            (True, [lambda: None, SAVED], [INFO, slow], "iWi", note),
+            (True, [lambda: None, slow], [INFO], "iWiW", note),
+            (False, [slow], [INFO], "W", note),
+        )
+        # The last three look like an error of the connection.
+        for kind in (KeyboardInterrupt, LookupError, TimeoutError, ConnectionResetError, OSError):
+            for write_keys, writes, infos, kinds, notes in cases:
+                error = kind("stop")
+                self.raise_on_signal(error)
+                server = self.serve(*writes, info=infos)
+                with (
+                    self.subTest(kind=kind, kinds=kinds),
+                    lobsterdb.Client(server.url, MARKER, write_keys=write_keys) as client,
+                ):
+                    self.check_stop(error, lambda c=client: c.write(WRITE), notes)
+                    self.assertEqual(kinds_of(server), kinds)
+
+    @both
+    def test_an_error_after_a_signal_in_the_code_of_the_client(self, kind) -> None:
+        def stop(*_: object, **__: object) -> None:
+            signal.raise_signal(signal.SIGUSR1)
+
+        is_sync = kind is lobsterdb.Client
+        connect = "_sync.socket.socket.connect" if is_sync else "_async.AsyncClient._connect"
+        for place, kinds, notes in (
+            (f"lobsterdb.{connect}", "", []),
+            ("lobsterdb._http.Answer.feed", "W", ["write: unknown_outcome"]),
         ):
-            send(KeyboardInterrupt)
-            server = self.serve(*writes, info=infos)
-            with lobsterdb.Client(server.url, MARKER, write_keys=True) as client:
-                found = None
-                # assertRaises would remove the traceback.
-                try:
-                    client.write(WRITE)
-                except KeyboardInterrupt as error:
-                    self.check_no_token(error)
-                    found = getattr(error, "__notes__", [])
-            self.assertEqual(found, notes)
-            self.assertEqual(kinds_of(server), kinds)
-        # An error of the program's own is no lost answer either.
-        send(Stop)
-        server = self.serve(slow)
-        with lobsterdb.Client(server.url, MARKER, write_keys=True) as client:
-            self.unknown(lambda: client.write(WRITE))
-        self.assertEqual(kinds_of(server), "iW")
+            for error in (LookupError("stop"), TimeoutError("stop"), ConnectionResetError("stop")):
+                self.raise_on_signal(error)
+                server = self.serve(SAVED)
+                with kind(server.url, MARKER) as client, mock.patch(place, stop):
+                    self.check_stop(error, lambda c=client: c.write(WRITE), notes)
+                self.assertEqual(kinds_of(server), kinds)
+
+    def test_after_a_signal_the_client_tries_no_other_address(self) -> None:
+        error = ConnectionResetError("stop")
+        self.raise_on_signal(error)
+        connects: list[object] = []
+
+        def connect(*_: object) -> None:
+            connects.append(1)
+            signal.raise_signal(signal.SIGUSR1)
+
+        server = self.serve(SAVED)
+        place = (socket.AF_INET, socket.SOCK_STREAM, 0, "", ("127.0.0.1", 1))
+        with (
+            lobsterdb.Client(server.url, MARKER) as client,
+            mock.patch("lobsterdb._sync._find", lambda *_: [place, place]),
+            mock.patch("lobsterdb._sync.socket.socket.connect", connect),
+        ):
+            self.check_stop(error, lambda: client.write(WRITE), [])
+        self.assertEqual(len(connects), 1)
+
+    def test_an_error_after_a_signal_during_a_read_has_no_note(self) -> None:
+        error = TimeoutError("stop")
+        self.raise_on_signal(error)
+
+        def slow(_request: bytes, _: int) -> bytes:
+            signal.pthread_kill(threading.main_thread().ident, signal.SIGUSR1)
+            time.sleep(0.2)
+            return RECORD
+
+        server = self.false(slow)
+        with lobsterdb.Client(server.url, MARKER) as client:
+            self.check_stop(error, lambda: client.query("b"), [])
+        self.assertEqual(len(server.requests), 1)
+
+    def test_the_forms_of_a_function_for_a_signal(self) -> None:
+        class Stop:
+            def __call__(self, _number: int, _frame: object) -> None:
+                raise TimeoutError("object")
+
+            def method(self, *_: object) -> None:
+                raise TimeoutError("method")
+
+        for stop in (Stop(), Stop().method, lambda _number, _frame: Stop()(0, None)):
+            old = signal.signal(signal.SIGUSR1, stop)
+            self.addCleanup(signal.signal, signal.SIGUSR1, old)
+            try:
+                signal.raise_signal(signal.SIGUSR1)
+            except TimeoutError as error:
+                self.assertTrue(_call.is_of_program(error))
+        try:
+            socket.create_connection(("127.0.0.1", 1), 1)
+        except OSError as error:
+            self.assertFalse(_call.is_of_program(error))
 
     def test_an_interrupt_without_keys_has_the_note(self) -> None:
         stop = mock.patch("lobsterdb._sync._Connection.exchange", side_effect=KeyboardInterrupt)
@@ -508,6 +583,85 @@ class Clocks(Base):
                 self.moved(clock, None, **by)()
                 client.write(WRITE)
             self.assertEqual(kinds_of(server), kinds, by)
+
+
+class WithoutKeys(Base):
+    """Also without keys, both clocks count for each request."""
+
+    def sleep_after_the_start(self, **by: float) -> None:
+        clock = Clock()
+        seen: list[int] = []
+
+        def now() -> _clock.Moment:
+            seen.append(1)
+            if len(seen) == 2:
+                for name, value in by.items():
+                    setattr(clock, name, value)
+            return clock.now()
+
+        patch = mock.patch.object(_clock, "now", now)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    @both
+    def test_a_late_request_does_not_go_out(self, kind) -> None:
+        calls = {
+            "write": lambda c: c.write(WRITE),
+            "dry_run": lambda c: c.dry_run(WRITE),
+            "upload_file": lambda c: c.upload_file("a", 1, "f", name="a", content=b"a"),
+            "backup": lambda c: c.backup(),
+            "query": lambda c: c.query("b"),
+            "edit": lambda c: c.edit("b", 1, ["n"], lambda _: {"n": 2}),
+        }
+        for name, call in calls.items():
+            for by in ({"wall": 61.0}, {"steady": 61.0}):
+                server = self.serve(SAVED)
+                self.sleep_after_the_start(**by)
+                with (
+                    self.subTest(name=name, by=by),
+                    kind(server.url, MARKER, timeout=60, file_timeout=60) as client,
+                ):
+                    error = self.fails(lobsterdb.RequestTimeout, lambda f=call, c=client: f(c))
+                    self.assertIs(type(error), lobsterdb.RequestTimeout)
+                    self.assertEqual(error.operation, name)
+                    self.assertIn("nothing was", str(error))
+                self.assertEqual((server.requests, server.received), ([], b""))
+
+    @both
+    def test_a_clock_that_went_back_stops_nothing(self, kind) -> None:
+        server = self.serve(SAVED)
+        self.sleep_after_the_start(wall=-3600.0)
+        with kind(server.url, MARKER, timeout=60) as client:
+            self.assertEqual(client.write(WRITE).change, 2)
+        self.assertEqual(kinds_of(server), "W")
+
+    @both
+    def test_a_read_that_is_late_is_not_sent_again(self, kind) -> None:
+        clock = self.clock()
+
+        def close(_request: bytes, _: int) -> None:
+            clock.wall = 61.0
+
+        server = self.false(close)
+        with kind(server.url, MARKER, timeout=60) as client:
+            error = self.fails(lobsterdb.RequestTimeout, lambda: client.query("b"))
+        # It went out one time, so the error does not say that nothing was sent.
+        self.assertNotIn("nothing", str(error))
+        self.assertEqual(len(server.requests), 1)
+
+    @both
+    def test_edit_after_a_sleep(self, kind) -> None:
+        clock = self.clock()
+        server = self.serve(SAVED)
+
+        def change(_: object) -> dict[str, int]:
+            clock.wall = 61.0
+            return {"n": 2}
+
+        with kind(server.url, MARKER, timeout=60) as client:
+            error = self.fails(lobsterdb.RequestTimeout, lambda: client.edit("b", 1, ["n"], change))
+        self.assertIn("nothing was saved", str(error))
+        self.assertEqual(kinds_of(server), "r")
 
 
 INFO = info()

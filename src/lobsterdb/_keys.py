@@ -4,11 +4,10 @@ from __future__ import annotations
 
 import random
 import secrets
-import time
 from collections.abc import Callable
-from typing import NamedTuple, TypeVar
+from typing import TypeVar
 
-from . import _requests
+from . import _clock, _requests
 from ._call import Call, Wait
 from ._http import Answer
 from ._model import (
@@ -17,7 +16,6 @@ from ._model import (
     Hidden,
     LobsterError,
     ProtocolError,
-    RequestTimeout,
     UnknownOutcomeError,
 )
 from ._settings import Limits
@@ -29,36 +27,21 @@ MAX_TRIES = 3
 _KEPT = 600.0
 
 
-class Moment(NamedTuple):
-    """The same moment on two clocks. The first one can stand still while the computer sleeps."""
-
-    steady: float
-    wall: float
-
-
-def now() -> Moment:
-    return Moment(time.monotonic(), time.time())
-
-
-def is_over(start: Moment, limit: float) -> bool:
-    """Is the time over on one of the two clocks?"""
-    here = now()
-    return max(here.steady - start.steady, here.wall - start.wall) >= limit
-
-
 class Support:
     """What the server said about keys: for how many seconds it knows one, or ``None``."""
 
     def __init__(self) -> None:
-        self._found: tuple[Moment, int | None] | None = None
+        self._found: tuple[_clock.Moment, int | None] | None = None
 
     def put(self, seconds: int | None) -> None:
-        self._found = now(), seconds
+        self._found = _clock.now(), seconds
 
     def get(self) -> tuple[int | None] | None:
         """Returns the last answer in a tuple, or ``None`` when the client must ask."""
         found = self._found
-        if found is None or is_over(found[0], _KEPT) or now().wall < found[0].wall:
+        if found is None or _clock.passed(found[0]) >= _KEPT:
+            return None
+        if _clock.now().wall < found[0].wall:
             return None
         return (found[1],)
 
@@ -79,8 +62,7 @@ class KeyedWrite(Call[T]):
     ) -> None:
         super().__init__(request, timeout, limits)
         self._support = support
-        self._start = now()
-        self._first: Moment | None = None
+        self._first: _clock.Moment | None = None
         self._key: Hidden | None = None
         self._seconds: int | None = None
         # All random values exist before the first byte goes out.
@@ -106,11 +88,12 @@ class KeyedWrite(Call[T]):
             self._seconds = min(seconds, self._seconds)
 
     def not_looked(self, stop: BaseException) -> BaseException | None:
-        if not isinstance(stop, Exception):
+        if not isinstance(stop, LobsterError):
+            # Ctrl+C, a cancellation, or an error of the program itself.
             return stop.with_traceback(None)
         if self._lost is not None:
             return self._lost.with_traceback(None)
-        if isinstance(stop, LobsterError) and stop.status in (403, 404):
+        if stop.status in (403, 404):
             # An answer without the value of the request gives an error without a status.
             self._support.put(None)
             return None
@@ -144,18 +127,13 @@ class KeyedWrite(Call[T]):
             return token
         return Hidden(token.reveal() + self._key.reveal())
 
-    def before_send(self) -> None:
-        """Looks at both clocks. A computer that slept must not send an old write."""
-        is_late = is_over(self._start, self.time_limit)
-        here = now()
-        if self._first is not None and self._seconds is not None:
-            is_late = is_late or is_over(self._first, self._seconds / 2)
-            is_late = is_late or here.wall < self._first.wall
-        if is_late:
-            is_edit = self.request.operation == "edit"
-            raise RequestTimeout(detail=f"nothing was {'saved' if is_edit else 'sent'}")
-        if self._first is None:
+    def is_late(self) -> bool:
+        here = _clock.now()
+        if self._first is None or self._seconds is None:
             self._first = here
+            return super().is_late()
+        is_old = _clock.passed(self._first) >= self._seconds / 2
+        return is_old or here.wall < self._first.wall or super().is_late()
 
     def finish(self, answer: Answer) -> T | Wait:
         # An error of a later try says nothing about the first one.
@@ -170,8 +148,7 @@ class KeyedWrite(Call[T]):
         self._tries += 1
         if self._lost is None:
             self._lost = self.unknown(error)
-        # Another kind of error can come from the program itself, for example from its function for
-        # a signal. The caller then stopped the write.
+        # Nobody expects another kind of error here, so it is no reason to send the write again.
         is_known = isinstance(source, LobsterError | OSError)
         can_repeat = self._key is not None and self._tries < MAX_TRIES and is_known
         if not can_repeat or not self._is_lost(error):

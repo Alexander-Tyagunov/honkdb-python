@@ -8,10 +8,13 @@ import random
 import re
 import secrets
 import time
+import traceback
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from itertools import pairwise
 from typing import Any, Generic, TypeVar
 
+from . import _clock
 from ._decode import request_id, server_error
 from ._http import CHECK_FAILED, Answer
 from ._model import (
@@ -83,6 +86,21 @@ def _says_not_saved(answer: Answer) -> bool:
     return is_refused or (answer.status, code) in ((503, "busy"), (507, "disk_full"))
 
 
+def is_of_program(error: BaseException) -> bool:
+    """Does the error come from a function of the program that runs after a signal?
+
+    Such a function can raise any error, also one that looks like an error of the connection.
+    Python gives it the frame that it interrupts, and no other function gets the frame of its
+    caller.
+    """
+    frames = [frame for frame, _ in traceback.walk_tb(error.__traceback__)]
+    for caller, frame in pairwise(frames):
+        for value in list(frame.f_locals.values()):
+            if value is caller or (type(value) is tuple and any(one is caller for one in value)):
+                return True
+    return False
+
+
 @dataclass(frozen=True, slots=True)
 class Wait:
     """Tells the client to try again after this time."""
@@ -97,6 +115,7 @@ class Call(Generic[T]):
         self.request = request
         usual = limits.file_timeout if request.is_file else limits.timeout
         self.time_limit = usual if timeout is None else check_time(timeout)
+        self._start = _clock.now()
         self.end = time.monotonic() + self.time_limit
         self.was_sent = False
         # After an answer to another request, the next attempt opens a connection of its own.
@@ -114,8 +133,8 @@ class Call(Generic[T]):
         return self.request.changes_data and self.was_sent
 
     def add_note(self, stop: BaseException) -> None:
-        """Says in Ctrl+C or a cancellation that a write is perhaps saved."""
-        if self.is_unknown and not isinstance(stop, Exception):
+        """Says in Ctrl+C, a cancellation or an error of the program that a write is open."""
+        if self.is_unknown and not isinstance(stop, LobsterError):
             stop.add_note(f"{self.request.operation}: {UnknownOutcomeError.default_code}")
 
     def left(self) -> float:
@@ -138,6 +157,14 @@ class Call(Generic[T]):
 
     def before_send(self) -> None:
         """Comes directly before the first byte goes out. An error stops the attempt."""
+        if self.is_late():
+            is_edit = self.request.operation == "edit"
+            detail = f"nothing was {'saved' if is_edit else 'sent'}"
+            raise RequestTimeout(detail=None if self.was_sent else detail)
+
+    def is_late(self) -> bool:
+        """Looks at both clocks. A computer that slept must not send an old request."""
+        return _clock.passed(self._start) >= self.time_limit
 
     def answer(self, sink: Callable[[bytes], object] | None = None) -> Answer:
         # A new value for each attempt. Thus a late answer to the last one does not fit either.
