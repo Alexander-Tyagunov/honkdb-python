@@ -83,21 +83,21 @@ class KeyedWrite(Call[T]):
         if self._lost is None:
             self._use(seconds)
         elif seconds is None or self._seconds is None:
-            raise self._lost
+            raise self.end(self._lost)
         else:
             self._seconds = min(seconds, self._seconds)
 
-    def not_looked(self, stop: BaseException) -> BaseException | None:
-        if not isinstance(stop, LobsterError):
-            # Ctrl+C, a cancellation, or an error of the program itself.
-            return stop.with_traceback(None)
+    def not_looked(self, stop: BaseException, is_verdict: bool) -> BaseException | None:
+        if not is_verdict or not isinstance(stop, LobsterError):
+            # Ctrl+C, a cancellation, an error of the program itself, or one of this call.
+            return stop
         if self._lost is not None:
-            return self._lost.with_traceback(None)
+            return self.end(self._lost)
         if stop.status in (403, 404):
             # An answer without the value of the request gives an error without a status.
             self._support.put(None)
             return None
-        return stop.with_traceback(None)
+        return stop
 
     def _use(self, seconds: int | None) -> None:
         if seconds is None:
@@ -138,7 +138,7 @@ class KeyedWrite(Call[T]):
     def finish(self, answer: Answer) -> T | Wait:
         # An error of a later try says nothing about the first one.
         if self._lost is not None and answer.status != 200:
-            raise self._lost
+            raise self.end(self._lost)
         return super().finish(answer)
 
     def failed(self, source: Exception) -> Wait:
@@ -152,11 +152,11 @@ class KeyedWrite(Call[T]):
         is_known = isinstance(source, LobsterError | OSError)
         can_repeat = self._key is not None and self._tries < MAX_TRIES and is_known
         if not can_repeat or not self._is_lost(error):
-            raise self._lost
+            raise self.end(self._lost)
         self.needs_new = True
         wait = random.uniform(0, 0.1 * 2**self._tries)
         if wait >= self.left():
-            raise self._lost
+            raise self.end(self._lost)
         return Wait(wait)
 
     def _is_lost(self, error: LobsterError) -> bool:

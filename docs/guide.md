@@ -303,6 +303,7 @@ is no new try.
   `BusyError`, and nothing is saved. Put several changes into one `write`.
 - **LobsterDB 0.1.0 cannot open the database after the first write with a key.** Make a backup before it if you perhaps
   need that version again.
+- If the server is replaced with a version without keys and back during one call, a write can be saved twice.
 - The client repeats no write when the clock of its computer went back, or after half of the time for which the server
   knows the key.
 - A write that already left the client can arrive late, for example after the computer slept. Use `edit` or
@@ -410,6 +411,11 @@ did you mean 'price'?
   starts no new try.
 - The same is true when your own function for a signal raises an error during a call. You get that error unchanged, with
   the same note.
+- An error of this package from such a function would look like the result of the call, for example when it writes a log
+  entry with a client. When a write was already sent, you get an `UnknownOutcomeError`, and its `__cause__` is that
+  error. Give such a function a client of its own.
+- With asyncio, an error in a function for a signal can end the whole event loop. Then `asyncio.run` raises it, and not
+  the call. A write that was already sent can be saved.
 
 ### What a log or another tool can see
 

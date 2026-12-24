@@ -30,15 +30,19 @@ from ._model import (
     RequestTimeout,
     ServerError,
     UnknownOutcomeError,
+    inner,
 )
 from ._requests import Request
 from ._settings import Limits, check_time
 
 T = TypeVar("T")
+E = TypeVar("E", bound=LobsterError)
 
 # The server closes an idle connection after 10 s.
 IDLE_TIME = 5.0
 _MAX_WAIT = 10.0
+# The reason of an unknown outcome after an error that does not come from the call.
+OUTSIDE = "error_in_program"
 # For a look at the server, these errors mean "no".
 NOT_UP = (BusyError, ConnectionFailed, RequestTimeout)
 
@@ -101,6 +105,11 @@ def is_of_program(error: BaseException) -> bool:
     return False
 
 
+def is_foreign(error: BaseException) -> bool:
+    """Does the error come from outside of this call? An error of this package needs its mark."""
+    return not error._is_inner if isinstance(error, LobsterError) else is_of_program(error)
+
+
 @dataclass(frozen=True, slots=True)
 class Wait:
     """Tells the client to try again after this time."""
@@ -116,7 +125,7 @@ class Call(Generic[T]):
         usual = limits.file_timeout if request.is_file else limits.timeout
         self.time_limit = usual if timeout is None else check_time(timeout)
         self._start = _clock.now()
-        self.end = time.monotonic() + self.time_limit
+        self.end_time = time.monotonic() + self.time_limit
         self.was_sent = False
         # After an answer to another request, the next attempt opens a connection of its own.
         self.needs_new = False
@@ -126,19 +135,42 @@ class Call(Generic[T]):
         self._max_values = limits.max_values
         self._can_reuse = limits.reuse_connections
         self._value: T
+        # The error that this call decided on. Any other one comes from outside.
+        self.verdict: LobsterError | None = None
+        self._left: BaseException | None = None
 
     @property
     def is_unknown(self) -> bool:
         """Did a write go out, so that only an answer can say if it is saved?"""
         return self.request.changes_data and self.was_sent
 
-    def add_note(self, stop: BaseException) -> None:
-        """Says in Ctrl+C, a cancellation or an error of the program that a write is open."""
-        if self.is_unknown and not isinstance(stop, LobsterError):
+    def end(self, error: E) -> E:
+        """Makes this error the one that the call decided on."""
+        self.verdict = error
+        return error
+
+    def leave(self, stop: BaseException) -> BaseException:
+        """Returns the error for the caller. Each error of the call must go through this function.
+
+        While a write is open, an error of this package from outside, such as one of another
+        client, would say that nothing is saved. So the caller gets another error with this cause.
+        """
+        if stop is self._left:
+            return stop
+        stop = stop.with_traceback(None)
+        if isinstance(stop, LobsterError):
+            stop._is_inner = False
+            if self.is_unknown and stop is not self.verdict:
+                error = UnknownOutcomeError(operation=self.request.operation, detail=OUTSIDE)
+                error.__cause__ = stop
+                stop = error
+        elif self.is_unknown:
             stop.add_note(f"{self.request.operation}: {UnknownOutcomeError.default_code}")
+        self._left = stop
+        return stop
 
     def left(self) -> float:
-        return self.end - time.monotonic()
+        return self.end_time - time.monotonic()
 
     def look(self) -> Request[int | None] | None:
         """Returns a request that must go out before the next attempt, or ``None``."""
@@ -147,8 +179,11 @@ class Call(Generic[T]):
     def looked(self, seconds: int | None) -> None:
         """Takes the answer to this request."""
 
-    def not_looked(self, stop: BaseException) -> BaseException | None:
-        """Takes the error of this request. Returns the error for the caller, or ``None``."""
+    def not_looked(self, stop: BaseException, is_verdict: bool) -> BaseException | None:
+        """Takes an error. Returns the one for the caller, or ``None``.
+
+        ``is_verdict`` tells if the request decided on it, and that it is not one from outside.
+        """
         return stop
 
     def secret(self, token: Hidden | None) -> Hidden | None:
@@ -160,7 +195,7 @@ class Call(Generic[T]):
         if self.is_late():
             is_edit = self.request.operation == "edit"
             detail = f"nothing was {'saved' if is_edit else 'sent'}"
-            raise RequestTimeout(detail=None if self.was_sent else detail)
+            raise inner(RequestTimeout(detail=None if self.was_sent else detail))
 
     def is_late(self) -> bool:
         """Looks at both clocks. A computer that slept must not send an old request."""
@@ -193,9 +228,9 @@ class Call(Generic[T]):
             return self._value
         error = _refusal(self.request, answer)
         if self.request.changes_data and not _says_not_saved(answer):
-            raise self.unknown(error)
+            raise self.end(self.unknown(error))
         if answer.status not in (429, 503) or self.request.is_look:
-            raise error
+            raise self.end(error)
         return self._wait(error, answer.headers.get(b"retry-after"))
 
     def known(self, source: Exception) -> LobsterError:
@@ -217,17 +252,17 @@ class Call(Generic[T]):
         """Returns the time until the next attempt, or raises an error."""
         error = self.known(source)
         if self.is_unknown:
-            raise self.unknown(error)
+            raise self.end(self.unknown(error))
         if error.code == CHECK_FAILED and not self.needs_new:
             self.needs_new = True
             return self._wait(error, None)
         if not isinstance(error, ConnectionFailed) or error.code == "certificate_refused":
-            raise error
+            raise self.end(error)
         if self.request.is_look:
             # The server can close an idle connection at any time. Thus only a request that went out
             # gets another attempt, and not one that found no server.
             if not self.was_sent:
-                raise error
+                raise self.end(error)
             self.needs_new = True
         return self._wait(error, None)
 
@@ -242,13 +277,13 @@ class Call(Generic[T]):
 
     def _wait(self, error: LobsterError, retry_after: bytes | None) -> Wait:
         if self._count >= self._retries:
-            raise error
+            raise self.end(error)
         wait = random.uniform(0, 0.1 * 2**self._count)
         if retry_after is not None and re.fullmatch(rb"[0-9]{1,6}", retry_after):
             # All waiting clients get the same number, so each adds its own part.
             wait += int(retry_after)
         if wait > _MAX_WAIT or wait >= self.left():
-            raise error
+            raise self.end(error)
         self._count += 1
         return Wait(wait)
 
@@ -278,7 +313,7 @@ def new_file(to: str | os.PathLike[str]) -> Iterator[Callable[[], Callable[[byte
         except OSError:
             is_full = True
         if is_full:
-            raise ConfigError("cannot_write", operation="download_file")
+            raise inner(ConfigError("cannot_write", operation="download_file"))
 
     def start() -> Callable[[bytes], object]:
         out.seek(0)

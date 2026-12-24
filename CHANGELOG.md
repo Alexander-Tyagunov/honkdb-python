@@ -9,6 +9,7 @@
 - `write_keys` is a new option, and it is off without a value. The client then sends a write again after a lost answer,
   with the same key, and the server saves it one time. `replayed` in the result tells that the answer came again.
 - After Ctrl+C during a write that was already sent, the `KeyboardInterrupt` has the note `write: unknown_outcome`. An
-  error that your own function for a signal raises has it too, and comes to you unchanged.
+  error that your own function for a signal raises has it too, and comes to you unchanged. An error of this package
+  from such a function becomes the cause of an `UnknownOutcomeError`.
 - Before each request, the client looks at two clocks of its computer. When one of them says that the time of the call
   is over, for example after the computer slept, it sends nothing and gives a `RequestTimeout`.

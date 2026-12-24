@@ -21,6 +21,7 @@ from ._model import (
     ServerMessage,
     Stats,
     WriteResult,
+    inner,
 )
 
 T = TypeVar("T")
@@ -37,6 +38,10 @@ _STATES = ("before", "after", "record")
 MAX_DEPTH = 128
 _NOT_STRUCTURE = bytes(byte for byte in range(256) if byte not in b'"[]{}')
 _NOT_COMMA = bytes(byte for byte in range(256) if byte not in b'",')
+
+
+def _wrong(code: str | None = None, *, detail: str) -> ProtocolError:
+    return inner(ProtocolError(code, detail=detail))
 
 
 def _without_texts(data: bytes, unused: bytes) -> bytes:
@@ -122,15 +127,15 @@ def read_json(data: bytes, max_values: int, is_free: IsFree = _nothing) -> Any:
             problem = "invalid_answer"
     if problem is None:
         if is_repeated and _has_repeat(value, (), lambda place: is_free(value, place)):
-            raise ProtocolError("repeated_name", detail="an object has the same name two times")
+            raise _wrong("repeated_name", detail="an object has the same name two times")
         return value
     if problem == "too_many_values":
-        raise ProtocolError(
+        raise _wrong(
             problem,
             detail=f"the answer has more than {max_values} values. Use a smaller max_rows, select "
             "fewer columns, or give the client a larger max_values",
         )
-    raise ProtocolError(detail="the answer is not valid JSON")
+    raise _wrong(detail="the answer is not valid JSON")
 
 
 def _object(answer: Answer, is_free: IsFree = _nothing) -> dict[str, Any]:
@@ -139,21 +144,21 @@ def _object(answer: Answer, is_free: IsFree = _nothing) -> dict[str, Any]:
     is_json = kind == b"application/json"
     value = read_json(answer.body, answer.max_values, is_free) if is_json else None
     if type(value) is not dict:
-        raise ProtocolError(detail="the answer is not a JSON object")
+        raise _wrong(detail="the answer is not a JSON object")
     return value
 
 
 def _get(source: dict[str, Any], name: str, kind: type[T], default: T | None = None) -> T:
     value = source.get(name, default)
     if type(value) is not kind:
-        raise ProtocolError(detail=f"the answer has no valid '{name}'")
+        raise _wrong(detail=f"the answer has no valid '{name}'")
     return value
 
 
 def _list_of(source: dict[str, Any], name: str, kind: type[T], default: Any = None) -> list[T]:
     values = _get(source, name, list, default)
     if any(type(value) is not kind for value in values):
-        raise ProtocolError(detail=f"the answer has no valid '{name}'")
+        raise _wrong(detail=f"the answer has no valid '{name}'")
     return values
 
 
@@ -185,7 +190,7 @@ def result(answer: Answer) -> Result:
     columns, types = _list_of(body, "columns", str), _list_of(body, "types", str)
     rows = _list_of(body, "rows", list)
     if len(columns) != len(types) or any(len(row) != len(columns) for row in rows):
-        raise ProtocolError(detail="the rows do not fit the columns")
+        raise _wrong(detail="the rows do not fit the columns")
     for at, kind in enumerate(types):
         convert = _converter(kind)
         if convert is not None:
@@ -256,7 +261,7 @@ def _convert(rows: list[list[Any]], at: int, convert: Callable[[Any], Any]) -> N
     except (ValueError, ArithmeticError):
         is_wrong = True
     if is_wrong:
-        raise ProtocolError(detail="a value does not fit its type")
+        raise _wrong(detail="a value does not fit its type")
 
 
 def _with_floats(value: Any) -> Any:
@@ -274,7 +279,7 @@ def _types(body: dict[str, Any]) -> Types:
     types = _get(body, "types", dict, {})
     for fields in types.values():
         if type(fields) is not dict or any(type(kind) is not str for kind in fields.values()):
-            raise ProtocolError(detail="the answer has no valid 'types'")
+            raise _wrong(detail="the answer has no valid 'types'")
     return types
 
 
@@ -303,7 +308,7 @@ def _typed(entries: list[dict[str, Any]], types: Types, collection: str | None =
     except (ValueError, ArithmeticError):
         is_wrong = True
     if is_wrong:
-        raise ProtocolError(detail="a value does not fit its type")
+        raise _wrong(detail="a value does not fit its type")
 
 
 def _ids(body: dict[str, Any], is_replayed: bool) -> list[int | None]:
@@ -313,13 +318,13 @@ def _ids(body: dict[str, Any], is_replayed: bool) -> list[int | None]:
         return [None if is_replayed and value == "0" else _to_id(value) for value in ids]
     except ValueError:
         pass
-    raise ProtocolError(detail="the answer has no valid 'inserted_ids'")
+    raise _wrong(detail="the answer has no valid 'inserted_ids'")
 
 
 def write(answer: Answer) -> WriteResult:
     body = _object(answer, _is_json_in_record)
     if body.get("committed") is not True:
-        raise ProtocolError(detail="the answer does not say that the data is saved")
+        raise _wrong(detail="the answer does not say that the data is saved")
     is_replayed = answer.headers.get(b"lobster-replayed") == b"yes"
     types, defaults = _types(body), _list_of(body, "defaults", dict, [])
     _typed(defaults, types)
@@ -337,7 +342,7 @@ def write(answer: Answer) -> WriteResult:
 def dry_run(answer: Answer) -> DryRunResult:
     body = _object(answer, _is_json_in_record)
     if body.get("dry_run") is not True or body.get("committed") is not False:
-        raise ProtocolError(detail="the answer is not the one of a dry run")
+        raise _wrong(detail="the answer is not the one of a dry run")
     types, records = _types(body), _list_of(body, "records", dict)
     _typed(records, types)
     return DryRunResult(
@@ -359,7 +364,7 @@ def history(answer: Answer, collection: str | None = None) -> HistoryPage:
 def upload(answer: Answer) -> int | None:
     body = _object(answer)
     if body.get("committed") is not True:
-        raise ProtocolError(detail="the answer does not say that the data is saved")
+        raise _wrong(detail="the answer does not say that the data is saved")
     change = body.get("change")
     return None if change is None else _get(body, "change", int)
 
@@ -374,7 +379,7 @@ def download(answer: Answer) -> Download:
             raw = re.sub(rb"%(..)", lambda code: bytes([int(code[1], 16)]), coded)
             name = raw.decode("utf-8", "replace")
     if name is None:
-        raise ProtocolError(detail="the answer is not a file of LobsterDB")
+        raise _wrong(detail="the answer is not a file of LobsterDB")
     return Download(name=name, size=answer.size, content=answer.body)
 
 
@@ -399,7 +404,7 @@ def key_time(answer: Answer) -> int | None:
         return None
     seconds = keys.get("seconds") if type(keys) is dict else False
     if seconds is not None and (type(seconds) is not int or seconds < 1):
-        raise ProtocolError(detail="the answer has no valid 'idempotency'")
+        raise _wrong(detail="the answer has no valid 'idempotency'")
     return seconds
 
 
@@ -421,7 +426,8 @@ def server_error(answer: Answer) -> tuple[str | None, ServerMessage | None]:
         error = _get(_object(answer), "error", dict)
         message = _get(error, "message", str)
     except ProtocolError as wrong:
-        if wrong.code == "repeated_name":
+        # Without its mark, the error comes from a function of the program.
+        if wrong.code == "repeated_name" or not wrong._is_inner:
             raise
         return None, None
     code, hint = error.get("code"), error.get("hint")

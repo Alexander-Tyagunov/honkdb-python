@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, TypeVar
 
 
 class Hidden:
@@ -88,6 +88,7 @@ class LobsterError(Exception):
         self.detail = detail
         self.request_id = request_id
         self._server = Hidden(server)
+        self._is_inner = False
         super().__init__(self.code)
 
     def server_message(self) -> ServerMessage | None:
@@ -118,6 +119,19 @@ def _rebuild(
     request_id: str | None,
 ) -> LobsterError:
     return kind(code, operation=operation, status=status, detail=detail, request_id=request_id)
+
+
+E = TypeVar("E", bound=LobsterError)
+
+
+def inner(error: E) -> E:
+    """Marks an error that a call of this package made and that did not leave this call yet.
+
+    A function of the program can run inside a call, for example after a signal, and it can raise
+    an error of this package too. That error never has the mark.
+    """
+    error._is_inner = True
+    return error
 
 
 class ConfigError(LobsterError):

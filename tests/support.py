@@ -353,4 +353,9 @@ class Attack(unittest.TestCase):
                 kinds = Answer | Request | socket.socket
                 self.assertFalse([k for k, v in frame.f_locals.items() if isinstance(v, kinds)])
         self.assertIsNone(error.__context__)
-        self.assertIsNone(error.__cause__)
+        if "error_in_program" in str(error):
+            # The cause is an error of the program itself, which has no variable of this call.
+            self.assertIsNone(error.__cause__.__traceback__)
+            self.assertNotIn(MARKER, repr(error.__cause__) + repr(vars(error.__cause__)))
+        else:
+            self.assertIsNone(error.__cause__)

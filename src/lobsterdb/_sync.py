@@ -26,6 +26,7 @@ from ._model import (
     RecordChangedError,
     Result,
     WriteResult,
+    inner,
 )
 from ._settings import Endpoint, Limits, read_access, tls_context
 
@@ -35,7 +36,7 @@ _READ = 256 << 10
 
 def certificate_refused(error: ssl.SSLCertVerificationError) -> ConnectionFailed:
     detail = f"the certificate of the server is not valid (OpenSSL code {error.verify_code})"
-    return ConnectionFailed("certificate_refused", detail=detail)
+    return inner(ConnectionFailed("certificate_refused", detail=detail))
 
 
 class _Connection:
@@ -48,7 +49,7 @@ class _Connection:
                 self._socket.settimeout(_left(end))
                 self._socket = tls.wrap_socket(self._socket, server_hostname=endpoint.host)
             elif self._socket.getpeername()[0] != endpoint.address:
-                raise ConfigError("invalid_url", detail="http is only for this computer")
+                raise inner(ConfigError("invalid_url", detail="http is only for this computer"))
         except BaseException:
             self.close()
             raise
@@ -70,11 +71,10 @@ class _Connection:
             self._socket.settimeout(0)
             # The method of the plain socket, because the one for TLS cannot look without reading.
             socket.socket.recv(self._socket, 1, socket.MSG_PEEK)
-        except BlockingIOError:
-            return True
         except OSError as error:
-            if _call.is_of_program(error):
+            if _call.is_foreign(error):
                 raise
+            return isinstance(error, BlockingIOError)
         return False
 
     def close(self) -> None:
@@ -124,7 +124,7 @@ def _connect(endpoint: Endpoint, end: float) -> socket.socket:
             return connection
         except OSError as error:
             connection.close()
-            if _call.is_of_program(error):
+            if _call.is_foreign(error):
                 raise
             last = error
     raise last
@@ -243,7 +243,7 @@ class Client:
         Put each value into ``params`` and never into ``text``: a value there can never change the
         meaning of the query. For example ``client.query("orders | where status = $s", {"s": s})``.
         """
-        return self._run(_requests.query(text, params, max_rows, zone), timeout)
+        return self._run(self._new_call(_requests.query(text, params, max_rows, zone), timeout))
 
     def write(
         self,
@@ -258,7 +258,7 @@ class Client:
         the changes can be saved or not. To find out, give each write its own ``reason`` and look
         for it with :meth:`history`, when the database keeps one.
         """
-        return self._run(_requests.write(changes, reason), timeout)
+        return self._run(self._new_call(_requests.write(changes, reason), timeout))
 
     def edit(
         self,
@@ -285,36 +285,47 @@ class Client:
         time_limit = self._limits.timeout if timeout is None else timeout
         edit = _edit.Edit(collection, id, fields, change, reason, time_limit)
         failure: BaseException | None = None
-        request = None
+        request = call = None
         while failure is None:
             try:
                 # The error of the function is not in the inner part. It can be of the same kind.
-                request = edit.write(self._run(edit.read(), edit.left()))
+                request = edit.write(self._run(self._new_call(edit.read(), edit.left())))
                 if request is None:
                     return None
+                call = self._new_call(request, edit.left())
                 try:
-                    return self._run(request, edit.left())
+                    return self._run(call)
                 except RecordChangedError as error:
+                    if error is not call.verdict:
+                        raise
                     changed = error.with_traceback(None)
+                # The server saved nothing, so no write is open any more.
+                call = None
                 time.sleep(edit.wait(changed))
             except LobsterError as error:
                 failure = error.with_traceback(None)
             except BaseException as error:
                 # The traceback stays, because it shows the place in the function of the caller.
                 failure = error
+        if call is not None:
+            try:
+                failure = call.leave(failure)
+            except BaseException as stop:
+                # A signal can come here too.
+                failure = call.leave(stop)
         # An error keeps the variables of its functions, so these must not have the data.
-        del edit, request, change
+        del edit, request, call, change
         raise failure
 
     def dry_run(
         self, changes: Sequence[Mapping[str, Any]], *, timeout: float | None = None
     ) -> DryRunResult:
         """Checks the changes and shows each record before and after, but saves nothing."""
-        return self._run(_requests.dry_run(changes), timeout)
+        return self._run(self._new_call(_requests.dry_run(changes), timeout))
 
     def describe(self, *, timeout: float | None = None) -> str:
         """Returns the collections, fields, links and rules as text."""
-        return self._run(_requests.describe(), timeout)
+        return self._run(self._new_call(_requests.describe(), timeout))
 
     def history(
         self,
@@ -330,7 +341,9 @@ class Client:
 
         ``types`` of the page has the types of the fields, and the values have them already.
         """
-        return self._run(_requests.history(collection, id, change, before, limit), timeout)
+        return self._run(
+            self._new_call(_requests.history(collection, id, change, before, limit), timeout)
+        )
 
     def iter_history(self, *, page_size: int = 100) -> Iterator[dict[str, Any]]:
         """Gives all changes, the newest first, and reads one page at a time."""
@@ -357,7 +370,9 @@ class Client:
         """
         # No variable has the request, because an error keeps the variables of this function.
         return self._run(
-            _requests.upload_file(collection, id, field, name, content, media_type), timeout
+            self._new_call(
+                _requests.upload_file(collection, id, field, name, content, media_type), timeout
+            )
         )
 
     def download_file(
@@ -374,15 +389,19 @@ class Client:
         ``to`` must not exist. Only this user can read it, and it goes away after an error.
         """
         if to is None:
-            return self._run(_requests.download_file(collection, id, field), timeout)
+            return self._run(
+                self._new_call(_requests.download_file(collection, id, field), timeout)
+            )
         with _call.new_file(to) as start:
             return _decode.without_content(
-                self._run(_requests.download_file(collection, id, field), timeout, start)
+                self._run(
+                    self._new_call(_requests.download_file(collection, id, field), timeout), start
+                )
             )
 
     def backup(self, *, timeout: float | None = None) -> BackupResult:
         """Makes a backup on the disk of the server. It needs a token with the role admin."""
-        return self._run(_requests.backup(), timeout)
+        return self._run(self._new_call(_requests.backup(), timeout))
 
     def health(self, *, timeout: float | None = None) -> bool:
         """Returns ``True`` when the program of the server runs. It sends no token."""
@@ -393,55 +412,69 @@ class Client:
         return self._is_up("ready", timeout)
 
     def _is_up(self, operation: str, timeout: float | None) -> bool:
+        call = self._new_call(_requests.is_up(operation), timeout)
         try:
-            return self._run(_requests.is_up(operation), timeout)
+            return self._run(call)
         except LobsterError as error:
-            if isinstance(error, _call.NOT_UP):
+            # An error from outside, such as one of another client, says nothing about this server.
+            if error is call.verdict and isinstance(error, _call.NOT_UP):
                 return False
             raise
 
+    def _new_call(self, request: _requests.Request[T], timeout: float | None) -> _call.Call[T]:
+        return _keys.call_for(request, timeout, self._limits, self._support)
+
     def _run(
         self,
-        request: _requests.Request[T],
-        timeout: float | None,
+        call: _call.Call[T],
         start: Callable[[], Callable[[bytes], object]] | None = None,
     ) -> T:
-        call = _keys.call_for(request, timeout, self._limits, self._support)
-        answer: Answer | None = None
-        failure: BaseException | None = None
-        while failure is None:
-            try:
-                error = self._look(call)
-                if error is None:
-                    answer = call.answer(start() if start else None)
-                    error = self._attempt(call, answer)
-                    # The error of the system is not active any more here. Thus it does not become
-                    # the context of the new one, where its variables could show the token.
-                    is_stop = error is not None and _call.is_of_program(error)
-                    if error is None or (isinstance(error, Exception) and not is_stop):
-                        wait = call.finish(answer) if error is None else call.failed(error)
-                        if not isinstance(wait, _call.Wait):
-                            return wait
-                        time.sleep(wait.seconds)
-                        continue
-                failure = error.with_traceback(None)
-            except BaseException as stop:
-                # Also Ctrl+C, which can come at any place.
-                failure = stop.with_traceback(None)
-        call.add_note(failure)
+        try:
+            return self._attempts(call, start)
+        except BaseException as stop:
+            # Also Ctrl+C or a cancellation, which can come at any place.
+            failure = stop
+        try:
+            failure = call.leave(failure)
+        except BaseException as stop:
+            # A signal can come here too.
+            failure = call.leave(stop)
         # An error keeps the variables of its functions, so these must not have the data.
-        del request, call, answer, error
+        del call, start
         raise failure
+
+    def _attempts(
+        self, call: _call.Call[T], start: Callable[[], Callable[[bytes], object]] | None
+    ) -> T:
+        while True:
+            error = self._look(call)
+            if error is not None:
+                raise error
+            answer = call.answer(start() if start else None)
+            error = self._attempt(call, answer)
+            # The error of the system is not active any more here. Thus it does not become the
+            # context of the new one, where its variables could show the token.
+            if error is None:
+                wait = call.finish(answer)
+            elif isinstance(error, Exception) and not _call.is_foreign(error):
+                wait = call.failed(error)
+            else:
+                raise error
+            if not isinstance(wait, _call.Wait):
+                return wait
+            time.sleep(wait.seconds)
 
     def _look(self, call: _call.Call[Any]) -> BaseException | None:
         """Asks the server about keys when the next attempt needs it. Returns the error."""
+        question = None
         try:
             request = call.look()
             if request is not None:
                 # Without any time, this request ends at once with the usual error.
-                call.looked(self._run(request, max(call.left(), 0.001)))
+                question = self._new_call(request, max(call.left(), 0.001))
+                call.looked(self._run(question))
         except BaseException as stop:
-            return call.not_looked(stop)
+            return call.not_looked(stop, question is not None and stop is question.verdict)
         return None
 
     def _attempt(self, call: _call.Call[Any], answer: Answer) -> BaseException | None:
@@ -457,11 +490,11 @@ class Client:
             head = request.head(self._endpoint.authority, answer.check)
             call.before_send()
             call.was_sent = True
-            connection.exchange(head, secret, request.body or b"", answer, call.end)
+            connection.exchange(head, secret, request.body or b"", answer, call.end_time)
             self._give_back(connection, call.accept(answer))
             return None
         except ssl.SSLCertVerificationError as error:
-            stop = certificate_refused(error)
+            stop = error if _call.is_foreign(error) else certificate_refused(error)
         except Exception as error:
             stop = error
         except BaseException as error:
@@ -476,7 +509,7 @@ class Client:
     def _take(self, call: _call.Call[Any]) -> _Connection:
         with self._lock:
             if self._is_closed:
-                raise ConfigError("client_closed")
+                raise inner(ConfigError("client_closed"))
             if self._process != os.getpid():
                 # After a fork, two processes would read from one connection, and one could get
                 # the data of the other.
@@ -494,15 +527,15 @@ class Client:
             if is_new and not call.needs_new and connection.is_quiet():
                 return connection
             connection.close()
-        end = min(call.end, time.monotonic() + self._limits.connect_timeout)
+        end = min(call.end_time, time.monotonic() + self._limits.connect_timeout)
         try:
             return _Connection(self._endpoint, self._tls, end)
         except TimeoutError as error:
-            if _call.is_of_program(error):
+            if _call.is_foreign(error):
                 raise
             is_late = True
         if is_late and call.left() > 0:
-            raise ConnectionFailed("connect_timeout")
+            raise inner(ConnectionFailed("connect_timeout"))
         raise TimeoutError
 
     def _give_back(self, connection: _Connection, can_reuse: bool) -> None:

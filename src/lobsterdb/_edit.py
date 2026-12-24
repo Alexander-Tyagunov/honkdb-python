@@ -21,6 +21,7 @@ from ._model import (
     RequestError,
     RequestTimeout,
     WriteResult,
+    inner,
 )
 from ._settings import check_time
 
@@ -96,7 +97,7 @@ def _parts(text: str, at: int) -> Iterator[tuple[str | None, int, int]]:
 def _read(answer: Answer, *, id: object, fields: tuple[str, ...]) -> Read:
     found = _decode.result(answer)
     if found.columns != ("id", *fields) or [row[0] for row in found.rows] not in ([], [id]):
-        raise ProtocolError(detail="the answer has not the fields of one record")
+        raise inner(ProtocolError(detail="the answer has not the fields of one record"))
     types = found.types[1:]
     if not found.rows:
         return Read(types, False, {}, {})
