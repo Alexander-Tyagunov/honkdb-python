@@ -1,0 +1,379 @@
+"""The cases of LobsterDB in ``conformance``, sent with the clients.
+
+The README of ``tests/conformance`` in LobsterDB has the form of a case. A client cannot send each
+case: it has no way to write a wrong header, for example. Such a case is left out for a reason of
+``Left``, and the test prints how many. From the answer, a test sees only what the client gives to
+its caller, so it writes the body again from that.
+"""
+
+from __future__ import annotations
+
+import json
+import unittest
+from collections import Counter
+from collections.abc import Callable
+from decimal import Decimal
+from typing import Any
+from urllib.parse import parse_qsl, unquote
+
+import lobsterdb
+import programs
+from support import RealServer, both
+
+CASES = programs.PACKAGE / "conformance"
+MEMBERS = set("name method path token json parts headers raw times answer".split())
+ANSWER_MEMBERS = set("status code json has lacks headers text same_as".split())
+# The client has no operation for these. A new address must be here or in ``action_of``.
+OTHER_PATHS = {"/v1/info", "/v1/schema", "/v1/export", "/v1/load", "/v1/none", "/metrics"}
+# All cases of these files are for such an address.
+OTHER_FILES = {"export", "hidden_schema", "load", "schema"}
+# What the client fills in when the server leaves it out.
+EMPTY = {"types": {}, "defaults": [], "triggers": [], "defaults_complete": True}
+
+
+class Left(Exception):
+    """The client cannot send this case. The text is the reason."""
+
+
+def read(name: str) -> dict[str, Any]:
+    return json.loads((CASES / f"{name}.json").read_text("utf-8"))
+
+
+def body_of(case: dict[str, Any]) -> str:
+    parts = case.get("parts", [])
+    return "".join(p if isinstance(p, str) else p["repeat"] * p["times"] for p in parts)
+
+
+def only(body: dict[str, Any], *names: str) -> dict[str, Any]:
+    if not set(body) <= set(names):
+        raise Left("a member that the client never sends")
+    return body
+
+
+def token_of(case: dict[str, Any], tokens: dict[str, str]) -> str:
+    """Takes the header out of the case when it has only another token."""
+    for header in case.get("headers", []):
+        if header[0] == "Authorization" and header[1].startswith("Bearer lob_"):
+            case["headers"].remove(header)
+            return header[1].removeprefix("Bearer ")
+    if "token" not in case:
+        raise Left("no token")
+    return tokens[case["token"]]
+
+
+def param(value: Any) -> Any:
+    if isinstance(value, dict):
+        return lobsterdb.Param(value["type"], value["value"])
+    if isinstance(value, float):
+        raise Left("the client gives this value a type")
+    return [param(one) for one in value] if isinstance(value, list) else value
+
+
+Action = Callable[[Any], dict[str, Any]]
+
+
+def action_of(case: dict[str, Any]) -> Action:
+    """Returns the call of the client for a case. The call returns the body, written again."""
+    path, _, query = case["path"].partition("?")
+    method, headers = case.get("method", "POST"), dict(case.get("headers", []))
+    if path == "/v1/file":
+        return file_action(case, method, query, headers)
+    if headers:
+        raise Left("a header that the client never sends")
+    if (method, path) == ("POST", "/v1/backup"):
+        return lambda client: vars_of(client.backup())
+    if method != "POST":
+        raise Left("another method")
+    if "json" not in case:
+        raise Left("a body that the client never writes")
+    body = case["json"]
+    if path == "/v1/query":
+        only(body, "query", "params", "max_rows", "zone")
+        params = {name: param(value) for name, value in body.get("params", {}).items()}
+        more = {name: body[name] for name in ("max_rows", "zone") if name in body}
+        return lambda client: of_query(client.query(body["query"], params, **more))
+    if path == "/v1/write" and body.get("dry_run"):
+        only(body, "changes", "dry_run")
+        return lambda client: of_dry_run(client.dry_run(body["changes"]))
+    if path == "/v1/write":
+        only(body, "changes", "reason")
+        more = {"reason": body["reason"]} if "reason" in body else {}
+        return lambda client: of_write(client.write(body["changes"], **more))
+    if path == "/v1/history":
+        more = dict(only(body, "collection", "id", "change", "before", "limit"))
+        if "id" in more:
+            more["id"] = int(more["id"])
+        return lambda client: of_history(client.history(**more))
+    raise AssertionError(f"no rule for the address {path}")
+
+
+def file_action(case: dict[str, Any], method: str, query: str, headers: dict[str, str]) -> Action:
+    parts = parse_qsl(query)
+    if [name for name, _ in parts] != ["collection", "id", "field"]:
+        raise Left("an address that the client never writes")
+    collection, id, field = (value for _, value in parts)
+    place = (collection, int(id), field)
+    if method == "GET":
+        if headers:
+            raise Left("a header that the client never sends")
+        return lambda client: of_download(client.download_file(*place))
+    if method != "PUT" or "Lobster-File-Name" not in headers:
+        raise Left("a file without a name")
+    name, kind = unquote(headers.pop("Lobster-File-Name")), headers.pop("Content-Type", None)
+    if headers:
+        raise Left("a header that the client never sends")
+    more = {"name": name, "content": body_of(case).encode(), "media_type": kind}
+    return lambda client: of_change(client.upload_file(*place, **more))
+
+
+# The body, written again from what the client returns.
+
+
+def vars_of(value: Any) -> dict[str, Any]:
+    return {name: getattr(value, name) for name in value.__slots__}
+
+
+def text_of(value: Any, kind: str) -> Any:
+    """Writes a value as the server does. It also shows that the client gave it the right type."""
+    if value is None:
+        return None
+    if kind == "int" or kind.startswith("link "):
+        assert type(value) is int, kind
+        return str(value)
+    if kind == "decimal" or kind.startswith("money "):
+        assert type(value) is Decimal, kind
+        return format(value, "f")
+    return value
+
+
+def of_query(result: lobsterdb.Result) -> dict[str, Any]:
+    rows = [[text_of(v, k) for v, k in zip(row, result.types, strict=True)] for row in result.rows]
+    stats = {name: value for name, value in vars_of(result.stats).items() if value is not None}
+    columns, types = list(result.columns), list(result.types)
+    return {"columns": columns, "types": types, "rows": rows, "stats": stats}
+
+
+def of_entries(entries: list[dict], types: dict, collection: str | None = None) -> list[dict]:
+    found = []
+    for entry in entries:
+        entry = dict(entry)
+        if entry.get("id") is not None:
+            entry["id"] = text_of(entry["id"], "int")
+        fields = types.get(entry.get("collection", collection), {})
+        for state in ("before", "after", "record"):
+            if isinstance(entry.get(state), dict):
+                values = entry[state].items()
+                entry[state] = {name: text_of(v, fields.get(name, "")) for name, v in values}
+        found.append(entry)
+    return found
+
+
+def of_change(change: int | None) -> dict[str, Any]:
+    return {"committed": True} | ({} if change is None else {"change": change})
+
+
+def of_write(result: lobsterdb.WriteResult) -> dict[str, Any]:
+    return of_change(result.change) | {
+        "inserted_ids": [text_of(id, "int") for id in result.inserted_ids],
+        "types": result.types,
+        "defaults": of_entries(result.defaults, result.types),
+        "defaults_complete": result.defaults_complete,
+        "triggers": result.triggers,
+    }
+
+
+def of_dry_run(result: lobsterdb.DryRunResult) -> dict[str, Any]:
+    records = of_entries(result.records, result.types)
+    body = {"types": result.types, "records": records, "more": result.more}
+    return body | {"committed": False, "dry_run": True, "triggers": result.triggers}
+
+
+def of_history(page: lobsterdb.HistoryPage) -> dict[str, Any]:
+    # For one record, the entries do not have its collection, but ``types`` has only that one.
+    collection = next(iter(page.types)) if len(page.types) == 1 else None
+    entries = of_entries(page.entries, page.types, collection)
+    return {"types": page.types, "changes": entries, "more": page.more}
+
+
+def of_download(download: lobsterdb.Download) -> dict[str, Any]:
+    return {"$text": download.content.decode(), "$name": download.name}
+
+
+def of_error(error: lobsterdb.LobsterError) -> dict[str, Any]:
+    message = error.server_message()
+    assert message, f"the client has no message of the server: {error}"
+    found = {name: value for name, value in vars_of(message).items() if value is not None}
+    return {"error": {"code": error.code, **found}}
+
+
+# The comparison.
+
+
+def fits(wanted: Any, got: Any, is_part: bool) -> bool:
+    if wanted == "$any":
+        return True
+    if wanted == "$count":
+        return type(got) is int and got >= 0
+    if wanted == "$text":
+        return type(got) is str and got != ""
+    if type(wanted) is not type(got):
+        return False
+    if isinstance(wanted, dict):
+        has_all = wanted.keys() <= got.keys() if is_part else wanted.keys() == got.keys()
+        return has_all and all(fits(value, got[name], is_part) for name, value in wanted.items())
+    if isinstance(wanted, list):
+        pairs = zip(wanted, got, strict=False)
+        return len(wanted) == len(got) and all(fits(a, b, is_part) for a, b in pairs)
+    return wanted == got
+
+
+def filled(body: Any) -> Any:
+    """Leaves out what is the same as a missing member for the client."""
+    if not isinstance(body, dict):
+        return body
+    # ``state`` is a draft, and the client does not give it to its caller.
+    return {n: v for n, v in body.items() if n != "state" and (n not in EMPTY or v != EMPTY[n])}
+
+
+def has_path(body: Any, path: str) -> bool:
+    for name in path.split("."):
+        if not isinstance(body, dict) or name not in body:
+            return False
+        body = body[name]
+    return True
+
+
+def kind_of(status: int) -> type[lobsterdb.LobsterError]:
+    if status in (401, 403):
+        return lobsterdb.AuthError
+    if status in (429, 503):
+        return lobsterdb.BusyError
+    return lobsterdb.RequestError if status < 500 else lobsterdb.ServerError
+
+
+def problems(wanted: dict[str, Any], status: int, body: dict[str, Any]) -> list[str]:
+    found = []
+    if status != wanted["status"]:
+        found.append("status")
+    if "code" in wanted and body.get("error", {}).get("code") != wanted["code"]:
+        found.append("code")
+    if "json" in wanted and not fits(filled(wanted["json"]), filled(body), False):
+        found.append("json")
+    if "has" in wanted and not fits(wanted["has"], body, True):
+        found.append("has")
+    if "text" in wanted and body.get("$text") != wanted["text"]:
+        found.append("text")
+    found += [f"it has {path}" for path in wanted.get("lacks", []) if has_path(body, path)]
+    name = wanted.get("headers", {}).get("content-disposition")
+    if name and body.get("$name") != unquote(name.split("''")[1]):
+        found.append("the name of the file")
+    return found
+
+
+def without_id(case: dict[str, Any], body: dict[str, Any]) -> str:
+    """The error can repeat the id that the client sent."""
+    changes = case.get("json", {}).get("changes") or [{}]
+    id = changes[0].get("id") or dict(parse_qsl(case["path"].partition("?")[2])).get("id")
+    text = json.dumps(body, sort_keys=True)
+    for word in ("record", "orders") if id else ():
+        text = text.replace(f"{word} {id}", f"{word} $id")
+    return text
+
+
+def prepare(case: dict[str, Any], client_of: Callable[[dict], Any]) -> tuple[Any, Action]:
+    if case.get("raw"):
+        raise Left("raw")
+    if case["path"].partition("?")[0] in OTHER_PATHS:
+        raise Left("no operation for the address")
+    # First the token, which takes its header out of the case.
+    client = client_of(case)
+    return client, action_of(case)
+
+
+class Conformance(unittest.TestCase):
+    def start(self, kind: Any, options: list[str], more: list[dict]) -> Callable[[str], Any]:
+        """Starts a server with the data of ``setup.json``. Returns a function for its clients."""
+        setup = read("setup")
+        server = RealServer(*setup["options"], *options)
+        self.addCleanup(server.close)
+        with lobsterdb.Client(server.url, server.token) as client:
+            client.write([*setup["changes"], *more])
+        tokens = {"admin": server.token}
+        self.assertEqual(setup["tokens"]["admin"], "admin")
+        for name, role in setup["tokens"].items():
+            if name not in tokens:
+                tokens[name] = server.add_token(name, role)
+        clients: dict[str, Any] = {}
+
+        def client_of(case: dict[str, Any]) -> Any:
+            token = token_of(case, tokens)
+            if token not in clients:
+                # Without a repeat, each case is one request.
+                clients[token] = kind(server.url, token, retries=0)
+                clients[token].__enter__()
+                self.addCleanup(clients[token].__exit__, None, None, None)
+            return clients[token]
+
+        return client_of
+
+    def send(self, client: Any, case: dict[str, Any], action: Action) -> tuple[int, dict]:
+        try:
+            return 200, action(client)
+        except lobsterdb.ConfigError:
+            # The client saw the problem before the server, which must refuse it too.
+            self.assertIn(case["answer"]["status"], (400, 413), case["name"])
+            return case["answer"]["status"], {}
+        except lobsterdb.LobsterError as error:
+            self.assertIsNotNone(error.status, f"{case['name']}: {error}")
+            self.assertIs(type(error), kind_of(error.status), case["name"])
+            return error.status, of_error(error)
+
+    def check(self, kind: Any, name: str) -> Counter[str]:
+        file = read(name)
+        options = file.get("options", [])
+        client_of = self.start(kind, options, [])
+        other = self.start(kind, options, file["other"]) if "other" in file else None
+        earlier: dict[str, str] = {}
+        counts: Counter[str] = Counter()
+        failures = []
+        for case in file["cases"]:
+            self.assertLessEqual(set(case), MEMBERS, case["name"])
+            self.assertLessEqual(set(case["answer"]), ANSWER_MEMBERS, case["name"])
+            try:
+                client, action = prepare(case, client_of)
+            except Left as reason:
+                counts[str(reason)] += 1
+                continue
+            for _ in range(case.get("times", 1)):
+                status, body = self.send(client, case, action)
+            counts["sent" if body else "refused by the client"] += 1
+            wrong = problems(case["answer"], status, body) if body else []
+            text = without_id(case, body)
+            if earlier.get(case["answer"].get("same_as"), text) != text:
+                wrong.append("not the same as the earlier case")
+            if other and self.send(other(case), case, action) != (status, body):
+                wrong.append("hidden data changes the answer")
+            earlier[case["name"]] = text
+            if wrong:
+                failures.append(f"{case['name']}: {'; '.join(wrong)}\n    {status} {body}")
+        self.assertFalse(failures, f"{name}.json\n" + "\n".join(failures))
+        return counts
+
+    @both
+    def test_all_files(self, kind) -> None:
+        names = sorted(path.stem for path in CASES.glob("*.json") if path.stem != "setup")
+        self.assertTrue(names, f"{CASES} has no cases")
+        for name in names:
+            with self.subTest(file=name):
+                if name in OTHER_FILES:
+                    paths = {case["path"].partition("?")[0] for case in read(name)["cases"]}
+                    self.assertTrue(paths & OTHER_PATHS)
+                    continue
+                counts = self.check(kind, name)
+                self.doCleanups()
+                print(f"{name}: {dict(counts)}")
+                self.assertTrue(counts["sent"] or name == "connection")
+
+
+if __name__ == "__main__":
+    unittest.main()

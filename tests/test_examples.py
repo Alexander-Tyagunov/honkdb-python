@@ -1,0 +1,155 @@
+"""Runs each example against a real server, and compares the README and the guide with the files.
+
+An example runs as a copy, in which only the address of the server is another one.
+"""
+
+from __future__ import annotations
+
+import re
+import shutil
+import socket
+import tempfile
+import unittest
+from pathlib import Path
+
+import programs
+from support import FalseServer, RealServer, make_certificates
+
+EXAMPLES = programs.PACKAGE / "examples"
+README = (programs.PACKAGE / "README.md").read_text(encoding="utf-8")
+GUIDE = (programs.PACKAGE / "docs/guide.md").read_text(encoding="utf-8")
+CODE = re.compile(r"```python\n(.*?)```", re.DOTALL)
+ADDRESS = re.compile(r'"https?://[^"]+"')
+# Only these files run. The value is the role of the token that each one needs.
+ROLES = {
+    "query.py": "read",
+    "query_async.py": "read",
+    "write.py": "write",
+    "write_unknown.py": "write",
+    "create_collection.py": "write",
+    "files.py": "write",
+    "errors.py": "read",
+    "connection.py": "read",
+}
+
+
+def answer_in(document: str, name: str) -> str:
+    """Returns the block after the code of this file."""
+    code = f"```python\n{(EXAMPLES / name).read_text()}```\n"
+    found = re.search(r"\A[^`#]*```text\n(.*?)```", document.partition(code)[2], re.DOTALL)
+    assert found, name
+    return found[1].strip()
+
+
+def forward(port: int, request: bytes) -> bytes:
+    """Gives a request to the real server, and returns its complete answer."""
+    with socket.create_connection(("127.0.0.1", port), 10) as connection:
+        connection.sendall(request)
+        answer = b""
+        while b"\r\n\r\n" not in answer:
+            answer += connection.recv(65536)
+        head, _, body = answer.partition(b"\r\n\r\n")
+        length = re.search(rb"(?i)content-length: (\d+)", head)
+        assert length
+        while len(body) < int(length[1]):
+            body += connection.recv(65536)
+        return head + b"\r\n\r\n" + body
+
+
+class Examples(unittest.TestCase):
+    def setUp(self) -> None:
+        folder = tempfile.TemporaryDirectory(prefix="lobster-sdk-")
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+
+    def serve(self, **options: object) -> RealServer:
+        server = RealServer(content="demo", **options)
+        self.addCleanup(server.close)
+        return server
+
+    def run_example(self, name: str, url: str, token: str, **variables: str) -> str:
+        code, count = ADDRESS.subn(f'"{url}"', (EXAMPLES / name).read_text())
+        self.assertEqual(count, 1, name)
+        (self.folder / name).write_text(code)
+        variables |= {
+            "LOBSTER_TOKEN": token,
+            "PYTHONPATH": str(programs.PACKAGE / "src"),
+            "PYTHONDONTWRITEBYTECODE": "1",
+        }
+        return programs.run("python", name, cwd=self.folder, variables=variables)
+
+    def test_the_documents_have_the_code_of_the_files(self) -> None:
+        blocks = CODE.findall(GUIDE)
+        files = {path.name: path.read_text() for path in EXAMPLES.iterdir() if path.is_file()}
+        self.assertEqual(sorted(files), sorted(ROLES))
+        self.assertEqual(sorted(blocks), sorted(files.values()))
+        self.assertEqual(CODE.findall(README), [files["query.py"], files["write.py"]])
+        for name in ("query.py", "write.py"):
+            self.assertEqual(answer_in(README, name), answer_in(GUIDE, name))
+
+    def test_sdk_17_an_example_reads_its_token_from_outside(self) -> None:
+        for name in ROLES:
+            text = (EXAMPLES / name).read_text()
+            self.assertRegex(text, r'os\.environ\["LOBSTER_TOKEN(_FILE)?"\]', name)
+            self.assertNotRegex(text, "lob_|localhost", name)
+            is_local = '"http://127.0.0.1:7600"' in text
+            self.assertTrue(is_local or '"https://' in text, name)
+
+    def test_the_answers_are_those_of_the_guide(self) -> None:
+        server = self.serve()
+        tokens = {role: server.add_token(role, role) for role in ("read", "write")}
+        for name in ("query.py", "query_async.py", "errors.py", "write.py"):
+            with self.subTest(name):
+                output = self.run_example(name, server.url, tokens[ROLES[name]])
+                self.assertEqual(output, answer_in(GUIDE, name))
+        self.assertEqual(
+            self.run_example("create_collection.py", server.url, tokens["write"]), ""
+        )
+        output = self.run_example("files.py", server.url, tokens["write"])
+        self.assertEqual(output, answer_in(GUIDE, "files.py"))
+        self.assertEqual((self.folder / "bill.txt").read_bytes(), b"24.50 EUR\n")
+        with self.assertRaisesRegex(RuntimeError, "Nothing was written: .*file_exists"):
+            self.run_example("files.py", server.url, tokens["write"])
+        with self.assertRaisesRegex(RuntimeError, r"Not saved: dry_run: forbidden \(status 403\)"):
+            self.run_example("write.py", server.url, tokens["read"])
+
+    def test_a_write_without_an_answer(self) -> None:
+        server = self.serve()
+        token = server.add_token("writer", "write")
+        saved = "no clear answer: connection_failed\nit is saved"
+        self.assertEqual(saved, answer_in(GUIDE, "write_unknown.py"))
+        for arrives in (True, False):
+
+            def reply(request: bytes, _count: int, arrives: bool = arrives) -> bytes | None:
+                is_write = request.startswith(b"POST /v1/write ")
+                answer = forward(server.port, request) if arrives or not is_write else None
+                return None if is_write else answer
+
+            with self.subTest(arrives=arrives):
+                between = FalseServer(reply)
+                self.addCleanup(between.close)
+                output = self.run_example("write_unknown.py", between.url, token)
+                missing = saved.replace("it is saved", "it is not in the history")
+                self.assertEqual(output, saved if arrives else missing)
+                writes = [one for one in between.requests if one.startswith(b"POST /v1/write ")]
+                self.assertEqual(len(writes), 1)
+        self.assertEqual(self.run_example("write_unknown.py", server.url, token), "saved")
+
+    def test_a_connection_with_a_private_authority(self) -> None:
+        make_certificates(self.folder)
+        server = self.serve(tls=self.folder / "good")
+        secret = self.folder / "secret"
+        secret.write_text(server.add_token("reader", "read") + "\n")
+        for authority, is_known in [("ca.pem", True), ("other-ca.pem", False)]:
+            shutil.copy(self.folder / authority, self.folder / "company-ca.pem")
+            with self.subTest(authority):
+                try:
+                    output = self.run_example(
+                        "connection.py", server.url, "", LOBSTER_TOKEN_FILE=str(secret)
+                    )
+                except RuntimeError as error:
+                    self.assertFalse(is_known, error)
+                    self.assertIn("certificate_refused", str(error))
+                else:
+                    self.assertTrue(is_known)
+                    self.assertEqual(output, answer_in(GUIDE, "connection.py"))

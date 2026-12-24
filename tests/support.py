@@ -1,0 +1,310 @@
+"""Real and false servers on 127.0.0.1 for the tests, with databases and tokens that go away."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+import socket
+import tempfile
+import threading
+import traceback
+import unittest
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import programs
+
+import lobsterdb
+from lobsterdb._http import Answer
+from lobsterdb._model import Hidden
+from lobsterdb._requests import Request
+
+# It looks like a token, so that a test finds it in a text. No server knows it.
+MARKER = "lob_" + "marker" * 8
+
+
+class RealServer:
+    """``lobster serve`` with an empty database, or with the shop when ``content`` is "demo"."""
+
+    def __init__(
+        self,
+        *arguments: str,
+        tls: Path | None = None,
+        listen: str = "127.0.0.1:0",
+        content: str = "new",
+    ) -> None:
+        self._folder = tempfile.TemporaryDirectory(prefix="lobster-sdk-")
+        self.folder = Path(self._folder.name)
+        self.db = self.folder / "shop.lobster"
+        self.command(content, self.db)
+        self.token = self.add_token("admin", "admin")
+        if tls:
+            arguments += ("--tls-cert", str(tls / "cert.pem"), "--tls-key", str(tls / "key.pem"))
+        self._process = programs.start(
+            *("lobster", "serve", self.db, "--listen", listen, *arguments), stderr=programs.PIPE
+        )
+        assert self._process.stderr
+        found = re.search(r"https?://[0-9.:\[\]]+", self._process.stderr.readline())
+        assert found
+        self.url = found[0]
+        self.port = int(self.url.rsplit(":", 1)[1])
+        self.log: list[str] = []
+        self._reader = threading.Thread(target=lambda: self.log.extend(self._process.stderr))
+        self._reader.start()
+
+    def command(self, *arguments: object) -> str:
+        return programs.run("lobster", *arguments)
+
+    def add_token(self, name: str, role: str) -> str:
+        return self.command("token", "add", self.db, name, "--role", role, "--days", "1")
+
+    def close(self) -> None:
+        self._process.terminate()
+        self._process.wait(40)
+        self._reader.join()
+        self._process.stderr.close()
+        self._folder.cleanup()
+
+
+class FalseServer:
+    """Gives each request to ``answer``, which returns bytes, or ``None`` to close.
+
+    ``requests`` has the bytes of all complete requests, and ``connections`` counts the connections.
+    ``received`` also has the bytes that are no request, but only the first ones.
+    """
+
+    def __init__(
+        self,
+        answer: Callable[[bytes, int], bytes | None] | bytes,
+        context: Any = None,
+        extra: Callable[[socket.socket], None] | None = None,
+        place: tuple[str, int] = ("127.0.0.1", 0),
+        reads_body: bool = True,
+    ) -> None:
+        self._reads_body = reads_body
+        self._answer = answer if callable(answer) else lambda *_: answer
+        self._context, self._extra = context, extra
+        self.requests: list[bytes] = []
+        self.received = b""
+        self.connections = 0
+        self._open: list[socket.socket] = []
+        family = socket.AF_INET6 if ":" in place[0] else socket.AF_INET
+        self._listener = socket.create_server(place, family=family)
+        self.port = self._listener.getsockname()[1]
+        self.url = f"{'https' if context else 'http'}://127.0.0.1:{self.port}"
+        threading.Thread(target=self._accept, daemon=True).start()
+
+    def _accept(self) -> None:
+        while True:
+            try:
+                connection, _ = self._listener.accept()
+            except OSError:
+                return
+            self.connections += 1
+            self._open.append(connection)
+            threading.Thread(target=self._serve, args=(connection,), daemon=True).start()
+
+    def _serve(self, connection: socket.socket) -> None:
+        try:
+            if self._context:
+                connection = self._context.wrap_socket(connection, server_side=True)
+                self._open.append(connection)
+            while request := self._read(connection):
+                self.requests.append(request)
+                answer = self._answer(request, len(self.requests))
+                if answer is None:
+                    break
+                connection.sendall(answer)
+                if self._extra:
+                    self._extra(connection)
+        except OSError:
+            pass
+        finally:
+            connection.close()
+
+    def _read(self, connection: socket.socket) -> bytes:
+        data = b""
+        while b"\r\n\r\n" not in data:
+            part = connection.recv(65536)
+            if not part:
+                return b""
+            data += part
+            if len(self.received) < 1 << 16:
+                self.received += part
+        head = data.split(b"\r\n\r\n")[0]
+        if not self._reads_body:
+            return data
+        length = re.search(rb"(?i)content-length: (\d+)", head)
+        size = len(head) + 4 + (int(length[1]) if length else 0)
+        while len(data) < size:
+            data += connection.recv(65536)
+        return data
+
+    def close(self) -> None:
+        self._listener.close()
+        for connection in self._open:
+            connection.close()
+
+
+REQUEST_ID = "0123456789abcdef" * 2
+
+
+def answer(
+    body: object,
+    status: int = 200,
+    *headers: str,
+    kind: str = "application/json",
+    is_lobster: bool = True,
+) -> bytes:
+    data = body if isinstance(body, bytes) else json.dumps(body).encode()
+    lines = [f"HTTP/1.1 {status} X", f"Content-Type: {kind}", f"Content-Length: {len(data)}"]
+    if is_lobster:
+        lines += ["Lobster-Api-Version: 1", f"Lobster-Request-Id: {REQUEST_ID}"]
+    return "\r\n".join([*lines, *headers, "", ""]).encode() + data
+
+
+def result(rows: list[list[Any]], *types: str, columns: list[str] | None = None) -> dict[str, Any]:
+    stats = {"plan": "", "rows": len(rows), "scanned": 0, "truncated": False, "elapsed_us": 1}
+    names = columns or [f"c{at}" for at in range(len(types))]
+    return {"columns": names, "types": list(types), "rows": rows, "stats": stats}
+
+
+class Blocking:
+    """Gives the async client the methods of the sync one, so that one test covers both."""
+
+    def __init__(self, *arguments: Any, **options: Any) -> None:
+        self.inner = lobsterdb.AsyncClient(*arguments, **options)
+        self._loop = asyncio.new_event_loop()
+
+    def __getattr__(self, name: str) -> Any:
+        method = getattr(self.inner, name)
+        if name.startswith("iter_"):
+
+            def collect(**options: Any) -> list[Any]:
+                async def run() -> list[Any]:
+                    return [entry async for entry in method(**options)]
+
+                return self._loop.run_until_complete(run())
+
+            return collect
+        return lambda *a, **k: self._loop.run_until_complete(method(*a, **k))
+
+    def __enter__(self) -> Blocking:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self._loop.run_until_complete(self.inner.close())
+        self._loop.close()
+
+
+CLIENTS: dict[str, Any] = {"sync": lobsterdb.Client, "async": Blocking}
+
+
+def both(test: Callable[..., None]) -> Callable[..., None]:
+    """Runs a test with each kind of client."""
+
+    def run(self: Any) -> None:
+        for name, kind in CLIENTS.items():
+            with self.subTest(client=name):
+                test(self, kind)
+
+    run.__name__, run.__doc__ = test.__name__, test.__doc__
+    return run
+
+
+def make_certificates(folder: Path) -> None:
+    """Makes two authorities and four certificates: good, old, wrong name, other authority."""
+
+    def openssl(*arguments: str) -> None:
+        programs.run("openssl", *arguments, cwd=folder)
+
+    key = ("-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes")
+    authority = (
+        *("-addext", "basicConstraints=critical,CA:TRUE"),
+        *("-addext", "keyUsage=critical,keyCertSign,cRLSign"),
+    )
+    for name in ("ca", "other-ca"):
+        openssl(
+            *("req", "-x509", *key, "-keyout", f"{name}.key", "-out", f"{name}.pem"),
+            *("-days", "2", "-subj", f"/CN=Test {name}", *authority),
+        )
+    now = ("-days", "2")
+    past = ("-not_before", "20200101000000Z", "-not_after", "20200102000000Z")
+    names = {
+        "good": ("IP:127.0.0.1,IP:::1,DNS:localhost", "ca", now),
+        "wrong-name": ("DNS:example.com,DNS:[::1]", "ca", now),
+        "old": ("IP:127.0.0.1", "ca", past),
+        "other": ("IP:127.0.0.1", "other-ca", now),
+    }
+    for name, (alternatives, issuer, days) in names.items():
+        target = folder / name
+        target.mkdir()
+        (target / "ext").write_text(
+            f"subjectAltName={alternatives}\nbasicConstraints=critical,CA:FALSE\n"
+            "authorityKeyIdentifier=keyid\nsubjectKeyIdentifier=hash\n"
+        )
+        openssl(
+            *("req", *key, "-keyout", f"{name}/key.pem", "-out", f"{name}/csr"),
+            *("-subj", f"/CN={name}"),
+        )
+        openssl(
+            *("x509", "-req", "-in", f"{name}/csr", "-CA", f"{issuer}.pem"),
+            *("-CAkey", f"{issuer}.key", "-extfile", f"{name}/ext"),
+            *("-out", f"{name}/cert.pem", *days),
+        )
+
+
+def silence(*_: object) -> None:
+    """Closes the connection without an answer."""
+
+
+OK = answer(result([[1]], "int"))
+WRITE = [{"op": "delete", "collection": "things", "id": 1}]
+
+
+class Attack(unittest.TestCase):
+    def false(self, *arguments, **options) -> FalseServer:
+        server = FalseServer(*arguments, **options)
+        self.addCleanup(server.close)
+        return server
+
+    def fails(self, kind, action) -> lobsterdb.LobsterError:
+        # ``assertRaises`` removes the traceback, and the next check needs it.
+        try:
+            action()
+        except kind as error:
+            self.assertIsNotNone(error.__traceback__)
+            self.check_no_token(error)
+            return error
+        raise AssertionError(f"{kind.__name__} expected")
+
+    def variables_of(self, error: BaseException) -> str:
+        """Returns the variables that a tool for errors shows for the functions of the package."""
+        whole = traceback.TracebackException.from_exception(error, capture_locals=True)
+        # The variables of the test itself are not those of the package.
+        frames = [frame for frame in whole.stack if "lobsterdb" in frame.filename]
+        # Without a frame, a check would look at nothing.
+        self.assertTrue(frames)
+        return str([frame.locals for frame in frames])
+
+    def check_no_token(self, error: BaseException) -> None:
+        """Looks at all that a log or a tool for errors shows, and at what the error holds."""
+        for name, value in vars(error).items():
+            if name == "__notes__":
+                self.assertNotIn(MARKER, "".join(value))
+                continue
+            # Not an answer, a request or a socket. ``Hidden`` has only the text of the server.
+            if isinstance(value, Hidden):
+                self.assertIsInstance(value.reveal(), lobsterdb.ServerMessage | None)
+            else:
+                self.assertIsInstance(value, str | int | None)
+        shown = [str(error), repr(error), repr(vars(error)), self.variables_of(error)]
+        self.assertNotIn(MARKER, "".join(shown))
+        for frame, _ in traceback.walk_tb(error.__traceback__):
+            if "lobsterdb" in frame.f_code.co_filename:
+                kinds = Answer | Request | socket.socket
+                self.assertFalse([k for k, v in frame.f_locals.items() if isinstance(v, kinds)])
+        self.assertIsNone(error.__context__)
+        self.assertIsNone(error.__cause__)
