@@ -1,6 +1,6 @@
 """The client reads each value of the caller one time, and sends the value that it checked.
 
-An object of the caller can give another value the second time.
+The values here change after the first time.
 """
 
 from __future__ import annotations
@@ -15,35 +15,35 @@ from decimal import Decimal
 import lobsterdb
 from support import MARKER, OK, Attack, answer, both, result
 
-EVIL = "9 or true\r\nX: 1"
+OTHER = "other\r\nX: 1"
 SAVED = answer({"committed": True, "inserted_ids": [], "change": 2})
 
 
 class Text(str):
     """A text whose methods give another text than its content."""
 
-    def _evil(self, *_: object) -> str:
-        return EVIL
+    def _other(self, *_: object) -> str:
+        return OTHER
 
-    __str__ = __repr__ = __format__ = strip = _evil
+    __str__ = __repr__ = __format__ = strip = _other
 
     def encode(self, *_: object) -> bytes:
-        return EVIL.encode()
+        return OTHER.encode()
 
 
 class Number(int):
     def __str__(self) -> str:
-        return EVIL
+        return OTHER
 
     __repr__ = __str__
 
     def __format__(self, _: str) -> str:
-        return EVIL
+        return OTHER
 
 
 class Real(float):
     def __repr__(self) -> str:
-        return EVIL
+        return OTHER
 
 
 class Changing(dict):
@@ -53,7 +53,7 @@ class Changing(dict):
 
     def _value(self, name: object) -> object:
         self.reads += 1
-        return super().__getitem__(name) if self.reads <= len(self) else EVIL
+        return super().__getitem__(name) if self.reads <= len(self) else OTHER
 
     def get(self, name: object, default: object = None) -> object:
         return self._value(name) if name in self else default
@@ -76,7 +76,7 @@ class Names(Sequence):
     def __getitem__(self, at: int) -> str:
         self.reads += 1
         name = self.names[at]
-        return name if self.reads <= len(self.names) else EVIL
+        return name if self.reads <= len(self.names) else OTHER
 
 
 class Params(Mapping):
@@ -84,7 +84,7 @@ class Params(Mapping):
 
     def __iter__(self):
         self.reads += 1
-        return iter(["a"] if self.reads == 1 else [EVIL])
+        return iter(["a"] if self.reads == 1 else [OTHER])
 
     def __getitem__(self, name: str) -> object:
         return 1
@@ -100,7 +100,7 @@ class Pair:
 
     def __iter__(self):
         self.reads += 1
-        return iter(("n", 1) if self.reads == 1 else (1, EVIL))
+        return iter(("n", 1) if self.reads == 1 else (1, OTHER))
 
 
 class Pairs(dict):
@@ -113,14 +113,19 @@ class Exact(Decimal):
         return True
 
     def __format__(self, _: str) -> str:
-        return EVIL
+        return OTHER
 
-    __str__ = __repr__ = lambda self: EVIL
+    __str__ = __repr__ = lambda self: OTHER
 
 
 class Moment(datetime.datetime):
+    """Has its own text one time, and then another one."""
+
+    reads = 0
+
     def isoformat(self, *_: object) -> str:
-        return EVIL
+        self.reads += 1
+        return super().isoformat() if self.reads == 1 else OTHER
 
     def utcoffset(self) -> datetime.timedelta:
         return datetime.timedelta(0)
@@ -132,8 +137,11 @@ class Moment(datetime.datetime):
 
 
 class Day(datetime.date):
+    reads = 0
+
     def isoformat(self) -> str:
-        return EVIL
+        self.reads += 1
+        return super().isoformat() if self.reads == 1 else OTHER
 
 
 class Zone(datetime.tzinfo):
@@ -174,7 +182,7 @@ class Once(Attack):
         ]
         with kind(server.url, MARKER) as client:
             client.write(changes, reason=Text("why"))
-            for id in (EVIL, "01", -1, Number(-1), Text("01"), 1.5):
+            for id in (OTHER, "01", -1, Number(-1), Text("01"), 1.5):
                 change = Changing(op="delete", collection="a", id=id)
                 self.fails(lobsterdb.ConfigError, lambda c=change: client.write([c]))
         self.assertEqual(len(server.requests), 1)
@@ -212,12 +220,15 @@ class Once(Attack):
     def test_numbers_and_dates_are_the_checked_ones(self, kind) -> None:
         server = self.false(lambda one, _: OK if b"/v1/query" in one else SAVED)
         zone = datetime.timezone(datetime.timedelta(hours=1))
-        moment = Moment(2026, 1, 2, 3, tzinfo=zone)
-        good = {"d": Exact("1.50"), "t": moment, "y": Day(2026, 1, 2)}
+
+        def good() -> dict[str, object]:
+            moment = Moment(2026, 1, 2, 3, tzinfo=zone)
+            return {"d": Exact("1.50"), "t": moment, "y": Day(2026, 1, 2)}
+
         texts = {"d": "1.50", "t": "2026-01-02T02:00:00Z", "y": "2026-01-02"}
         with kind(server.url, MARKER) as client:
-            client.query("things", good)
-            client.write([{"op": "insert", "collection": "a", "record": good}])
+            client.query("things", good())
+            client.write([{"op": "insert", "collection": "a", "record": good()}])
             client.write([{"op": "insert", "collection": "a", "record": Pairs()}])
             for wrong in (Exact("NaN"), Moment(2026, 1, 2)):
                 change = {"op": "insert", "collection": "a", "record": {"d": wrong}}

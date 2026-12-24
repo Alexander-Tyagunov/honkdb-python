@@ -40,6 +40,9 @@ _MEDIA_TYPE = re.compile(f"{_PART}/{_PART}(?:; ?charset=[A-Za-z0-9-]{{1,40}})?")
 PARAM_TYPE = re.compile(
     "string|int|float|decimal|bool|date|timestamp|appointment|choice|money [A-Z]{3}|link .+"
 )
+# More than the microseconds of Python, as in the text of a class with nanoseconds.
+_ZEROS = re.compile(r"([.,][0-9]{6})0+(?![0-9])")
+_FINER = re.compile(r"[.,][0-9]{7}")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
 
 
@@ -101,7 +104,8 @@ def query(
 
 def _params(params: Mapping[str, Any]) -> dict[str, Any]:
     pairs = _pairs(params) if isinstance(params, Mapping) else [(None, None)]
-    if not all(isinstance(name, str) and _NAME.fullmatch(name) for name, _ in pairs):
+    are_names = all(isinstance(name, str) and _NAME.fullmatch(name) for name, _ in pairs)
+    if not are_names or len(dict(pairs)) != len(pairs):
         raise ConfigError(
             operation="query", detail="params must be a dictionary with the names, without the $"
         )
@@ -230,11 +234,19 @@ def history(
 def upload_file(
     collection: str, id: int, field: str, name: str, content: bytes, media_type: str | None
 ) -> Request[int | None]:
-    if not isinstance(content, bytes | bytearray | memoryview):
+    data, size = None, 0
+    if isinstance(content, bytes | bytearray | memoryview):
+        try:
+            # The buffer has the bytes and their true number. A file that is too large is not
+            # copied.
+            with memoryview(content) as view:
+                size = view.nbytes
+                data = bytes(view) if size <= MAX_FILE else b""
+        except (TypeError, ValueError, BufferError):
+            pass
+    if data is None:
         raise ConfigError(operation="upload_file", detail="the content must be bytes")
-    # Not bytes(content): a class of the caller could then give an object with a wrong length.
-    data = bytes(memoryview(content))
-    if len(data) > MAX_FILE:
+    if max(size, len(data)) > MAX_FILE:
         raise ConfigError("too_large", operation="upload_file", detail="a file can have 25 MiB")
     if media_type is None:
         # Then the server looks at the ending of the name.
@@ -313,8 +325,7 @@ def whole(value: object, name: str, least: int = 1) -> int:
 def exact(value: T) -> T:
     """Returns a value as one of the exact type of Python, when its class is made from this type.
 
-    Such a class can give another value each time. The checks and the request use this copy, so the
-    server gets the checked value.
+    The checks and the request use this copy, so the server gets the checked value.
     """
     found: object = value
     if isinstance(value, str):
@@ -327,10 +338,37 @@ def exact(value: T) -> T:
         found = Decimal(value)
     elif isinstance(value, datetime.datetime):
         # This asks the time zone one time. The copy has the offset and not the zone.
-        found = datetime.datetime.fromisoformat(datetime.datetime.isoformat(value))
+        found = _date(value, datetime.datetime)
     elif isinstance(value, datetime.date):
-        found = datetime.date.fromisoformat(datetime.date.isoformat(value))
+        found = _date(value, datetime.date)
     return cast(T, found)
+
+
+def _date(value: datetime.date, kind: type[datetime.date]) -> datetime.date:
+    """Copies a date or a time, and refuses one that has more than its copy, as nanoseconds."""
+    text = kind.isoformat(value)
+    copy = kind.fromisoformat(text)
+    if type(value) is not kind:
+        # The own text is only for this comparison. The request always gets the copy.
+        own: object = value.isoformat()
+        if not isinstance(own, str) or (str.__str__(own) != text and not _is_same(own, copy)):
+            raise ConfigError(
+                detail="a date or a time has more in its own text than the client can send, such "
+                "as nanoseconds. Round it to microseconds, or give it as a text"
+            )
+    return copy
+
+
+def _is_same(text: str, copy: datetime.date) -> bool:
+    """Does another form of the text, such as one with more zeros, have the value of the copy?"""
+    text = _ZEROS.sub(r"\1", text)
+    if _FINER.search(text):
+        # Python would drop these digits without an error.
+        return False
+    try:
+        return type(copy).fromisoformat(text) == copy
+    except ValueError:
+        return False
 
 
 def _pairs(value: Mapping[Any, Any]) -> list[tuple[Any, Any]]:
@@ -416,10 +454,11 @@ def _copied(value: object) -> object:
         return [_copied(part) for part in value]
     if isinstance(value, dict):
         pairs = _pairs(value)
-        # ``json`` would write 1 and "1" as the same name.
-        if not all(isinstance(name, str) for name, _ in pairs):
+        copy = {name: _copied(part) for name, part in pairs}
+        # ``json`` would write 1 and "1" as the same name. Each name has one value.
+        if len(copy) != len(pairs) or not all(isinstance(name, str) for name in copy):
             raise TypeError
-        return {name: _copied(part) for name, part in pairs}
+        return copy
     return exact(value)
 
 

@@ -1,7 +1,6 @@
-"""No value of the caller can put a line of its own into the head of a request, or a second request.
+"""The head of a request has the content of each value, and the body has all bytes of a file.
 
-The check and the head must use the same copy. The classes here have good content, but their methods
-give something else.
+The check and the head use the same copy. The methods of the classes here give something else.
 """
 
 from __future__ import annotations
@@ -11,20 +10,20 @@ import unittest
 import lobsterdb
 from support import MARKER, Attack, answer, both
 
-EVIL = "x/y\r\nX-Evil: 1"
-SECOND = b"dGET /evil HTTP/1.1\r\nX-Evil: 1\r\n\r\n"
+OTHER = "x/y\r\nX-Other: 1"
+LONG = b"other bytes"
 SAVED = answer({"committed": True, "inserted_ids": [], "change": 2})
 
 
 class Text(str):
-    def _evil(self, *_: object) -> str:
-        return EVIL
+    def _other(self, *_: object) -> str:
+        return OTHER
 
-    __str__ = __repr__ = __format__ = lower = upper = strip = replace = join = _evil
-    __add__ = __radd__ = __mod__ = __getitem__ = _evil
+    __str__ = __repr__ = __format__ = lower = upper = strip = replace = join = _other
+    __add__ = __radd__ = __mod__ = __getitem__ = _other
 
     def encode(self, *_: object) -> bytes:
-        return EVIL.encode()
+        return OTHER.encode()
 
 
 class Coded(bytes):
@@ -32,7 +31,7 @@ class Coded(bytes):
         return b""
 
     def decode(self, *_: object) -> str:
-        return EVIL
+        return OTHER
 
 
 class OddCode(Text):
@@ -57,7 +56,7 @@ class Short(bytes):
 
 class Changed(bytearray):
     def __bytes__(self) -> bytes:
-        return Short(SECOND)
+        return Short(LONG)
 
 
 def head_of(request: bytes) -> list[bytes]:
@@ -96,9 +95,9 @@ class Headers(Attack):
     def test_a_number(self, kind) -> None:
         class Number(int):
             def __str__(self) -> str:
-                return EVIL
+                return OTHER
 
-            __format__ = __repr__ = lambda self, *_: EVIL
+            __format__ = __repr__ = lambda self, *_: OTHER
 
         server = self.false(SAVED)
         with kind(server.url, MARKER) as client:
@@ -109,10 +108,10 @@ class Headers(Attack):
     def test_a_file_has_its_true_length(self, kind) -> None:
         server = self.false(SAVED)
         with kind(server.url, MARKER) as client:
-            for content in (Changed(b"data"), Short(SECOND), memoryview(b"d.a.t.a.")[::2]):
+            for content in (Changed(b"data"), Short(LONG), memoryview(b"d.a.t.a.")[::2]):
                 client.upload_file("a", 1, "f", name="n", content=content)
         self.assertEqual(len(server.requests), 3)
-        for request, body in zip(server.requests, (b"data", SECOND, b"data"), strict=True):
+        for request, body in zip(server.requests, (b"data", LONG, b"data"), strict=True):
             self.assertIn(b"Content-Length: %d" % len(body), head_of(request))
             self.assertTrue(request.endswith(b"\r\n\r\n" + body))
 

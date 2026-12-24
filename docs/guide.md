@@ -90,7 +90,7 @@ asyncio.run(main())
 | `money EUR` | `Decimal`. The currency is in `types` | `Param("money EUR", Decimal("12.50"))` |
 | `link customers` | `int`, the id | `Param("link customers", 981)` |
 | `date` | `str`, such as `2026-12-24` | `datetime.date` |
-| `timestamp` | `str` in UTC, such as `2026-12-24T04:33:42.5Z` | `datetime.datetime` with a time zone |
+| `timestamp` | `str` in UTC, such as `2026-12-24T04:33:42.5Z` | `datetime.datetime` with a time zone, to the microsecond |
 | `appointment` | `str`, with the zone in brackets | `Param("appointment", "2027-05-03T09:00:00[Europe/Paris]")` |
 | `file` | `dict` with `name`, `type` and `size` | not possible |
 | `json` | `dict`, `list`, `str`, `int`, `float`, `bool` or `None` | not possible |

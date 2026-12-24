@@ -173,6 +173,11 @@ class FalseServer:
 REQUEST_ID = "0123456789abcdef" * 2
 
 
+def is_query(request: bytes, text: str) -> bool:
+    """Is this the text of the query? The other parts of a request have random values."""
+    return b'{"query":%s' % json.dumps(text).encode() in request
+
+
 def answer(
     body: object,
     status: int = 200,
