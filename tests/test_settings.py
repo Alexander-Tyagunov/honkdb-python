@@ -18,7 +18,7 @@ from unittest import mock
 
 import lobsterdb
 from lobsterdb._settings import read_url
-from support import MARKER, OK, WRITE, Attack, answer, both, is_of_package, silence
+from support import MARKER, OK, WRITE, Attack, answer, both, is_of_package, is_query, silence
 
 
 class Settings(Attack):
@@ -196,7 +196,8 @@ class Requests(Attack):
 
     @both
     def test_sdk_08_the_token_is_only_in_its_header(self, kind) -> None:
-        server = self.false(lambda request, _: OK if b"query" in request else answer(b"ok\n"))
+        other = answer(b"ok\n")
+        server = self.false(lambda one, _: OK if is_query(one, "things") else other)
         with kind(server.url, MARKER) as client:
             client.query("things")
             client.health()

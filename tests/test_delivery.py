@@ -14,7 +14,7 @@ from unittest import mock
 
 import lobsterdb
 from lobsterdb import _async
-from support import CLIENTS, MARKER, OK, WRITE, Attack, answer, both, result, silence
+from support import CLIENTS, MARKER, OK, WRITE, Attack, answer, both, is_query, result, silence
 
 
 class Retries(Attack):
@@ -135,7 +135,7 @@ class Sharing(Attack):
             await asyncio.sleep(0.1)
 
         def slow(request: bytes, _: int) -> bytes:
-            time.sleep(0.3 if b"slow" in request else 0)
+            time.sleep(0.3 if is_query(request, "slow") else 0)
             return OK
 
         cases = {cancelled_before: 0, with_an_open_connection: 1, in_a_full_pool: 1}
@@ -167,7 +167,7 @@ class Sharing(Attack):
 
     def test_a_cancelled_request_does_not_give_its_answer_to_another(self) -> None:
         def reply(request: bytes, _: int) -> bytes:
-            if b"slow" in request:
+            if is_query(request, "slow"):
                 time.sleep(0.2)
                 return answer(result([["slow"]], "string"))
             return OK
