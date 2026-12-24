@@ -30,6 +30,7 @@ Place = tuple[str | int, ...]
 IsFree = Callable[[Any, Place], bool]
 
 _INT = re.compile(r"-?[0-9]{1,19}", re.ASCII)
+_ID = re.compile(r"0|[1-9][0-9]{0,18}", re.ASCII)
 _DECIMAL = re.compile(r"-?[0-9]{1,40}(?:\.[0-9]{1,40})?", re.ASCII)
 _CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 _STATES = ("before", "after", "record")
@@ -208,9 +209,18 @@ def _to_int(value: Any) -> int:
     return number
 
 
-def _to_id(value: Any) -> int | None:
-    """Reads the id of a record. 0 is never one: the server sends it when it gives no id."""
-    return _to_int(value) or None
+def _to_link(value: Any) -> int:
+    """Reads an id as a query gives it. It can be the 0 that the caller sent as a parameter."""
+    if type(value) is not str or _ID.fullmatch(value) is None:
+        raise ValueError
+    return _to_int(value)
+
+
+def _to_id(value: Any) -> int:
+    """Reads the id of a record. 0 is never one."""
+    if (number := _to_link(value)) == 0:
+        raise ValueError
+    return number
 
 
 def _to_decimal(value: Any) -> Decimal:
@@ -228,8 +238,10 @@ def _to_float(value: Any) -> float:
 
 
 def _converter(kind: str) -> Callable[[Any], Any] | None:
-    if kind == "int" or kind.startswith("link "):
+    if kind == "int":
         return _to_int
+    if kind.startswith("link "):
+        return _to_link
     if kind == "decimal" or kind.startswith("money "):
         return _to_decimal
     return {"float": _to_float, "json": _with_floats}.get(kind)
@@ -274,7 +286,7 @@ def _typed(entries: list[dict[str, Any]], types: Types, collection: str | None =
     is_wrong = False
     try:
         for entry in entries:
-            if entry.get("id") is not None:
+            if "id" in entry:
                 entry["id"] = _to_id(entry["id"])
             name = entry.get("collection", collection)
             fields = types.get(name, {}) if type(name) is str else {}
@@ -284,7 +296,8 @@ def _typed(entries: list[dict[str, Any]], types: Types, collection: str | None =
                 if type(values) is not dict:
                     continue
                 for field, value in values.items():
-                    convert = _converter(fields.get(field, ""))
+                    kind = fields.get(field, "")
+                    convert = _to_id if kind.startswith("link ") else _converter(kind)
                     if convert is not None and value is not None:
                         values[field] = convert(value)
     except (ValueError, ArithmeticError):
@@ -293,10 +306,11 @@ def _typed(entries: list[dict[str, Any]], types: Types, collection: str | None =
         raise ProtocolError(detail="a value does not fit its type")
 
 
-def _ids(body: dict[str, Any]) -> list[int | None]:
+def _ids(body: dict[str, Any], is_replayed: bool) -> list[int | None]:
     ids = _get(body, "inserted_ids", list)
     try:
-        return [_to_id(value) for value in ids]
+        # Only a repeated answer has a 0, for a record whose id the server does not give any more.
+        return [None if is_replayed and value == "0" else _to_id(value) for value in ids]
     except ValueError:
         pass
     raise ProtocolError(detail="the answer has no valid 'inserted_ids'")
@@ -309,7 +323,7 @@ def write(answer: Answer) -> WriteResult:
     types, defaults = _types(body), _list_of(body, "defaults", dict, [])
     _typed(defaults, types)
     return WriteResult(
-        inserted_ids=_ids(body),
+        inserted_ids=_ids(body, answer.headers.get(b"lobster-replayed") == b"yes"),
         change=_get(body, "change", int) if "change" in body else None,
         types=types,
         defaults=defaults,

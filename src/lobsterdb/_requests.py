@@ -33,6 +33,7 @@ MAX_FILE = 25 << 20
 # The server stops at 16 MiB. The rest is for the end of the answer.
 MAX_ANSWER = 17 << 20
 MAX_ID = (1 << 63) - 1
+_ID = re.compile("0|[1-9][0-9]{0,18}")
 _NAME = re.compile(r"\w{1,255}")
 _PART = "[A-Za-z0-9!#$&^_.+-]{1,127}"
 _MEDIA_TYPE = re.compile(f"{_PART}/{_PART}(?:; ?charset=[A-Za-z0-9-]{{1,40}})?")
@@ -114,7 +115,8 @@ def _params(params: Mapping[str, Any]) -> dict[str, Any]:
             raise ConfigError(
                 operation="query",
                 detail=f"the value of ${name} has no type of LobsterDB. A datetime needs a time "
-                "zone, a number must be finite, and a list has no lists in it",
+                "zone, a number must be finite, a link has no sign and no zeros before it, and a "
+                "list has no lists in it",
             )
         values = [one[0] for one in found if one]
         body[name] = values if is_list else values[0]
@@ -140,6 +142,8 @@ def _param(value: object) -> tuple[object] | None:
                 return None
             if isinstance(value, int):
                 value = str(value)
+            if kind.startswith("link ") and value is not None and not _is_id(value):
+                return None
     elif value is None or isinstance(value, str | bool | int):
         return (value,)
     elif isinstance(value, float):
@@ -297,11 +301,33 @@ def _whole(value: object, name: str, least: int = 1) -> int:
     return value
 
 
+def _is_id(value: object) -> bool:
+    """Is this the id of a record, as a number or as a text without a sign and zeros before it?"""
+    if isinstance(value, str) and _ID.fullmatch(value):
+        value = int(value)
+    return type(value) is int and 0 <= value <= MAX_ID
+
+
+def _has_wrong_id(change: object) -> bool:
+    if not isinstance(change, Mapping):
+        return False
+    # The server says what is wrong with an operation that is not known here.
+    place = change.get("record") if change.get("op") == "insert" else change
+    id = place.get("id") if isinstance(place, Mapping) else None
+    return id is not None and not _is_id(id)
+
+
 def _changes(
     operation: str, changes: Sequence[Mapping[str, Any]], reason: str | None
 ) -> dict[str, Any]:
     if isinstance(changes, Mapping | str | bytes) or not isinstance(changes, Sequence):
         raise ConfigError(operation=operation, detail="changes must be a list of dictionaries")
+    if any(_has_wrong_id(change) for change in changes):
+        raise ConfigError(
+            operation=operation,
+            detail="an id must be a whole number from 0 to 2^63-1, as a number or as a text "
+            "without a sign and without zeros before it",
+        )
     body: dict[str, Any] = {"changes": list(changes)}
     if reason is not None:
         body["reason"] = reason

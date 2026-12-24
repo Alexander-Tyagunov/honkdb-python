@@ -224,16 +224,19 @@ class WriteResult:
     """The answer to a write that is on the disk of the server."""
 
     inserted_ids: list[int | None]
-    """One for each ``insert``, in their order. It is ``None`` when the server gives no id."""
+    """One for each ``insert``, in their order. It is ``None`` when the server repeats an earlier
+    answer and does not give this id any more."""
     change: int | None
     """The number of the change, or ``None`` when the database keeps no history."""
     types: dict[str, dict[str, str]]
     """The types of the values below, by collection and field. A value without a type here is as the
     server wrote it."""
     defaults: list[dict[str, Any]] = field(repr=False)
-    """``collection``, ``id`` and ``record``: the values that the database added to new records."""
+    """``collection``, ``id`` and ``record``: the values that the database added to new records. Not
+    each new record has an entry."""
     defaults_complete: bool
-    """``False`` when some values are not in ``defaults``, because there are too many."""
+    """``False`` when some values are not in ``defaults``: there are too many, or the server repeats
+    an earlier answer."""
     triggers: list[dict[str, Any]] = field(repr=False)
 
 
@@ -246,8 +249,7 @@ class DryRunResult:
     server wrote it."""
     records: list[dict[str, Any]] = field(repr=False)
     """``collection``, ``id``, ``before`` and ``after``. A state is ``None`` without a record. A new
-    record has no ``id`` when the role of the token has rules for single records. An ``id`` is
-    ``None`` when the server gives none."""
+    record has no ``id`` when the role of the token has rules for single records."""
     more: int
     """The number of changed records that are not in ``records``."""
     triggers: list[dict[str, Any]] = field(repr=False)

@@ -221,33 +221,116 @@ class Contract(Attack):
             self.assertIs(got.defaults_complete, False)
 
     @both
-    def test_the_id_0_is_no_id(self, kind) -> None:
-        types = {"orders": {"n": "int", "customer": "link customers"}}
-        zeros = {"n": "0", "customer": "0"}
-        body = {"committed": True, "inserted_ids": ["7", "0", "9"], "types": types}
-        body["defaults"] = [
-            {"collection": "orders", "id": id, "record": dict(zeros)} for id in ("7", "0")
-        ]
-        kept = {"n": 0, "customer": 0}
-        with kind(self.false(answer(body)).url, MARKER) as client:
+    def test_only_a_repeated_answer_has_the_id_0(self, kind) -> None:
+        body = {"committed": True, "inserted_ids": ["7", "0", "9"], "defaults_complete": False}
+        with kind(self.false(answer(body, 200, "Lobster-Replayed: yes")).url, MARKER) as client:
             got = client.write(WRITE)
         self.assertEqual(got.inserted_ids, [7, None, 9])
-        self.assertEqual([entry["id"] for entry in got.defaults], [7, None])
-        self.assertEqual([entry["record"] for entry in got.defaults], [kept, kept])
+        self.assertEqual((got.defaults, got.defaults_complete), ([], False))
+        for headers in ([], ["Lobster-Replayed: no"]):
+            with kind(self.false(answer(body, 200, *headers)).url, MARKER) as client:
+                self.fails(lobsterdb.UnknownOutcomeError, lambda c=client: c.write(WRITE))
+        # In a repeated answer, only the text "0" means that there is no id.
+        for wrong in ("00", "-0", "07", 0, None, ""):
+            data = answer(body | {"inserted_ids": [wrong]}, 200, "Lobster-Replayed: yes")
+            with kind(self.false(data).url, MARKER) as client:
+                self.fails(lobsterdb.UnknownOutcomeError, lambda c=client: c.write(WRITE))
 
-        state = {"collection": "orders", "id": "0", "before": None, "after": zeros}
-        dry = {"committed": False, "dry_run": True, "more": 0, "records": [state], "types": types}
-        with kind(self.false(answer(dry)).url, MARKER) as client:
-            self.assertEqual(client.dry_run(WRITE).records, [state | {"id": None, "after": kept}])
-        page = {"states": [state], "more": 0, "types": types}
-        with kind(self.false(answer(page)).url, MARKER) as client:
-            entries = client.history(change=3).entries
-            self.assertEqual(entries, [state | {"id": None, "after": kept}])
+    @both
+    def test_defaults_can_leave_out_a_record(self, kind) -> None:
+        entry = {"collection": "orders", "id": "9", "record": {"n": "0"}}
+        body = {"committed": True, "inserted_ids": ["7", "9"], "defaults": [entry]}
+        body["types"] = {"orders": {"n": "int"}}
+        with kind(self.false(answer(body)).url, MARKER) as client:
+            got = client.write(WRITE)
+        self.assertEqual(got.inserted_ids, [7, 9])
+        self.assertEqual(got.defaults, [entry | {"id": 9, "record": {"n": 0}}])
 
-        # A column with the name id can have any whole number.
-        rows = answer(result([["0", "0"]], "int", "link customers"))
-        with kind(self.false(rows).url, MARKER) as client:
-            self.assertEqual(client.query("x").rows, [[0, 0]])
+    @both
+    def test_ids_and_links_in_an_answer(self, kind) -> None:
+        types = {"orders": {"customer": "link customers", "n": "int"}}
+        wrong_ids = ["0", "01", "+1", "-1", "", 1, None, str(1 << 63)]
+        good = [("1", "2"), ("1", None), (str((1 << 63) - 1), "1")]
+        # A link can be empty, but the id of a record cannot.
+        wrong = [(id, "1") for id in wrong_ids]
+        wrong += [("1", link) for link in wrong_ids if link is not None]
+        for id, link in good + wrong:
+            record = {"customer": link, "n": "0"}
+            new = {"collection": "orders", "id": id, "record": record}
+            state = {"collection": "orders", "id": id, "before": None, "after": record}
+            saved = {"committed": True, "inserted_ids": ["1"], "defaults": [new]}
+            tried = {"committed": False, "dry_run": True, "more": 0, "records": [state]}
+            jobs = [
+                (saved, "record", lambda c: c.write(WRITE).defaults),
+                (tried, "after", lambda c: c.dry_run(WRITE).records),
+                ({"states": [state], "more": 0}, "after", lambda c: c.history(change=3).entries),
+            ]
+            for body, name, call in jobs:
+                with (
+                    self.subTest(id=id, link=link, name=name),
+                    kind(self.false(answer(body | {"types": types})).url, MARKER) as client,
+                ):
+                    if (id, link) in good:
+                        [entry] = call(client)
+                        self.assertEqual(entry["id"], int(id))
+                        expected = {"customer": link and int(link), "n": 0}
+                        self.assertEqual(entry[name], expected)
+                        continue
+                    is_write = body is saved
+                    error = lobsterdb.UnknownOutcomeError if is_write else lobsterdb.ProtocolError
+                    self.fails(error, lambda c=client, call=call: call(c))
+
+    @both
+    def test_a_query_can_give_a_link_of_0(self, kind) -> None:
+        data = answer(result([["0", "0", "-1"]], "link a", "int", "int", columns=["l", "id", "n"]))
+        with kind(self.false(data).url, MARKER) as client:
+            self.assertEqual(client.query("x").rows, [[0, 0, -1]])
+        for wrong in ("01", "-1", "+1", "", 1):
+            with kind(self.false(answer(result([[wrong]], "link a"))).url, MARKER) as client:
+                self.fails(lobsterdb.ProtocolError, lambda c=client: c.query("x"))
+
+    @both
+    def test_an_id_in_a_request_has_no_sign_and_no_zeros_before_it(self, kind) -> None:
+        def changes(id: object) -> list[dict[str, Any]]:
+            return [
+                {"op": "update", "collection": "a", "id": id, "record": {}},
+                {"op": "delete", "collection": "a", "id": id},
+                {"op": "insert", "collection": "a", "record": {"id": id}},
+            ]
+
+        saved = answer({"committed": True, "inserted_ids": []})
+        server = self.false(saved)
+        largest = (1 << 63) - 1
+        with kind(server.url, MARKER) as client:
+            for wrong in ("01", "+1", "-1", "-0", "00", " 1", "1\n", "", "x", "\u0661"):
+                self.fails(lobsterdb.ConfigError, lambda v=wrong: self.param(client, v))
+                for change in changes(wrong):
+                    self.fails(lobsterdb.ConfigError, lambda c=change: client.write([c]))
+                    self.fails(lobsterdb.ConfigError, lambda c=change: client.dry_run([c]))
+            for wrong in (-1, 1.0, True, largest + 1, str(largest + 1)):
+                self.fails(lobsterdb.ConfigError, lambda v=wrong: self.param(client, v))
+                for change in changes(wrong):
+                    self.fails(lobsterdb.ConfigError, lambda c=change: client.write([c]))
+            self.assertEqual(server.requests, [])
+            for good in (0, "0", 1, "1", largest, str(largest)):
+                for change in changes(good):
+                    client.write([change])
+                    self.assertEqual(self.sent(server)["changes"], [change])
+            # Another field can have any text, also with the name of an operation.
+            client.write([{"op": "insert", "collection": "a", "id": "01", "record": {"n": "01"}}])
+        server = self.false(answer(result([], "int")))
+        with kind(server.url, MARKER) as client:
+            for good in (0, "0", 7, str(largest), None):
+                self.param(client, good)
+                sent = self.sent(server)["params"]["x"]["value"]
+                self.assertEqual(sent, None if good is None else str(good))
+            client.query("x", {"x": "01"})
+
+    def sent(self, server: Any) -> Any:
+        return json.loads(server.requests.pop().partition(b"\r\n\r\n")[2])
+
+    def param(self, client: Any, value: object) -> None:
+        client.query("a | where l = $x", {"x": lobsterdb.Param("link a", value)})
 
     @both
     def test_records_have_the_types_next_to_them(self, kind) -> None:

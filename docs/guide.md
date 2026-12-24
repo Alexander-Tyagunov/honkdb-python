@@ -149,10 +149,16 @@ the new product has the id 501
 [server](https://github.com/Alexander-Tyagunov/LobsterDB/blob/main/docs/server.md#requests) describes the other
 operations, such as `undo` and `create_collection`.
 
-`inserted_ids` has one entry for each `insert`, in their order. **An entry can be `None`.** The server sends the id `0`,
-which no record has, when it gives no id, for example for a record that the token can no longer read. The client makes
-`None` of it, so the other entries keep their places. The `id` in a preview, in `defaults` and in the history follows
-the same rule. A field of the type `int` or `link` keeps the value 0.
+`inserted_ids` has one entry for each `insert`, in their order. **An entry can be `None`.** This happens only when the
+server repeats the answer to an earlier write, and the token can no longer read the record or somebody purged it. The
+other entries keep their places. A repeated answer has no `defaults`, and `defaults_complete` is `False`.
+
+`defaults` can have fewer entries than `inserted_ids`, for example without a record that the token cannot read. Find an
+entry by its `collection` and `id`, not by its place.
+
+An id that you send is a number, or a text without a sign and without zeros before it. The client refuses `"01"` and
+`"+1"` in the `id` of a change and in a `Param` with a link type, and sends nothing. It does not know which fields of a
+`record` are links, so the server checks those. No record has the id 0.
 
 ### When the answer is lost
 
