@@ -199,6 +199,11 @@ class Blocking:
         self._loop.close()
 
 
+def is_of_package(file: str) -> bool:
+    """Is it a file of the package? The folder of the repository can have a similar name."""
+    return Path(file).parent.name == "lobsterdb"
+
+
 CLIENTS: dict[str, Any] = {"sync": lobsterdb.Client, "async": Blocking}
 
 
@@ -284,7 +289,7 @@ class Attack(unittest.TestCase):
         """Returns the variables that a tool for errors shows for the functions of the package."""
         whole = traceback.TracebackException.from_exception(error, capture_locals=True)
         # The variables of the test itself are not those of the package.
-        frames = [frame for frame in whole.stack if "lobsterdb" in frame.filename]
+        frames = [frame for frame in whole.stack if is_of_package(frame.filename)]
         # Without a frame, a check would look at nothing.
         self.assertTrue(frames)
         return str([frame.locals for frame in frames])
@@ -303,7 +308,7 @@ class Attack(unittest.TestCase):
         shown = [str(error), repr(error), repr(vars(error)), self.variables_of(error)]
         self.assertNotIn(MARKER, "".join(shown))
         for frame, _ in traceback.walk_tb(error.__traceback__):
-            if "lobsterdb" in frame.f_code.co_filename:
+            if is_of_package(frame.f_code.co_filename):
                 kinds = Answer | Request | socket.socket
                 self.assertFalse([k for k, v in frame.f_locals.items() if isinstance(v, kinds)])
         self.assertIsNone(error.__context__)

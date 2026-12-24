@@ -18,7 +18,7 @@ from unittest import mock
 
 import lobsterdb
 from lobsterdb._settings import read_url
-from support import MARKER, OK, WRITE, Attack, answer, both, silence
+from support import MARKER, OK, WRITE, Attack, answer, both, is_of_package, silence
 
 
 class Settings(Attack):
@@ -63,7 +63,7 @@ class Settings(Attack):
                 error = self.fails(lobsterdb.ConfigError, lambda url=url: kind(url, MARKER))
                 self.assertEqual(error.code, "invalid_url")
                 frames = [frame for frame, _ in traceback.walk_tb(error.__traceback__)]
-                held = [f.f_locals for f in frames if "lobsterdb" in f.f_code.co_filename]
+                held = [f.f_locals for f in frames if is_of_package(f.f_code.co_filename)]
                 self.assertTrue(held)
                 self.assertNotIn("PRIVATE", f"{error} {held}")
         for url in ["http://127.0.0.1:7600", "http://127.9.9.9", "http://LOCALHOST:1/",
