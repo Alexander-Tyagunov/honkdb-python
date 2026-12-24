@@ -11,6 +11,7 @@ from decimal import Decimal
 from pathlib import Path
 
 import lobsterdb
+import programs
 from lobsterdb import Param, _requests
 from support import MARKER, REQUEST_ID, WRITE, Attack, answer, both
 

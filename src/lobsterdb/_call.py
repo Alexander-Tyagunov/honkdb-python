@@ -118,7 +118,9 @@ class Call(Generic[T]):
         """
         can_reuse = self._can_reuse and answer.can_reuse
         if answer.status != 200:
-            return can_reuse and server_error(answer)[0] is not None
+            # An answer with a repeated name raises here, also when the connection closes.
+            code, _ = server_error(answer)
+            return can_reuse and code is not None
         self._value = self.request.decode(answer)
         return can_reuse
 

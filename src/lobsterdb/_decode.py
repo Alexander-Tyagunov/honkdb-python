@@ -25,10 +25,14 @@ from ._model import (
 
 T = TypeVar("T")
 Types = dict[str, dict[str, str]]
+Place = tuple[str | int, ...]
+# Gets a whole answer and a place in it. Is there a value that is as the user wrote it?
+IsFree = Callable[[Any, Place], bool]
 
 _INT = re.compile(r"-?[0-9]{1,19}", re.ASCII)
 _DECIMAL = re.compile(r"-?[0-9]{1,40}(?:\.[0-9]{1,40})?", re.ASCII)
 _CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
+_STATES = ("before", "after", "record")
 MAX_DEPTH = 128
 _NOT_STRUCTURE = bytes(byte for byte in range(256) if byte not in b'"[]{}')
 _NOT_COMMA = bytes(byte for byte in range(256) if byte not in b'",')
@@ -69,14 +73,56 @@ def _refuse(_: str) -> Any:
     raise ValueError
 
 
-def read_json(data: bytes, max_values: int) -> Any:
-    """Reads JSON. A number with a fraction becomes a ``Decimal``, which has all its digits."""
+class _Repeated(dict[str, Any]):
+    """An object that had the same name two times. The parser keeps only the last value."""
+
+
+def _has_repeat(value: Any, place: Place, is_free: Callable[[Place], bool]) -> bool:
+    if is_free(place):
+        return False
+    if isinstance(value, dict):
+        return type(value) is _Repeated or any(
+            _has_repeat(part, (*place, name), is_free) for name, part in value.items()
+        )
+    return type(value) is list and any(
+        _has_repeat(part, (*place, at), is_free) for at, part in enumerate(value)
+    )
+
+
+def _nothing(_value: Any, _place: Place) -> bool:
+    return False
+
+
+def read_json(data: bytes, max_values: int, is_free: IsFree = _nothing) -> Any:
+    """Reads JSON. A number with a fraction becomes a ``Decimal``, which has all its digits.
+
+    A name can be in an object only once, except where ``is_free(value, place)`` is true.
+    """
+    is_repeated = False
+
+    def new_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        nonlocal is_repeated
+        value = dict(pairs)
+        if len(value) == len(pairs):
+            return value
+        is_repeated = True
+        return _Repeated(value)
+
     problem = problem_of(data, max_values)
     if problem is None:
         try:
-            return json.loads(data.decode("utf-8"), parse_float=Decimal, parse_constant=_refuse)
+            value = json.loads(
+                data.decode("utf-8"),
+                parse_float=Decimal,
+                parse_constant=_refuse,
+                object_pairs_hook=new_object,
+            )
         except (ValueError, ArithmeticError, RecursionError):
-            pass
+            problem = "invalid_answer"
+    if problem is None:
+        if is_repeated and _has_repeat(value, (), lambda place: is_free(value, place)):
+            raise ProtocolError("repeated_name", detail="an object has the same name two times")
+        return value
     if problem == "too_many_values":
         raise ProtocolError(
             problem,
@@ -86,9 +132,11 @@ def read_json(data: bytes, max_values: int) -> Any:
     raise ProtocolError(detail="the answer is not valid JSON")
 
 
-def _object(answer: Answer) -> dict[str, Any]:
+def _object(answer: Answer, is_free: IsFree = _nothing) -> dict[str, Any]:
+    """Reads the object of an answer. ``is_free`` finds the values of the user."""
     kind = answer.headers.get(b"content-type", b"").split(b";")[0].strip().lower()
-    value = read_json(answer.body, answer.max_values) if kind == b"application/json" else None
+    is_json = kind == b"application/json"
+    value = read_json(answer.body, answer.max_values, is_free) if is_json else None
     if type(value) is not dict:
         raise ProtocolError(detail="the answer is not a JSON object")
     return value
@@ -108,8 +156,31 @@ def _list_of(source: dict[str, Any], name: str, kind: type[T], default: Any = No
     return values
 
 
+# A value of the type json is as the user wrote it, so a name can be there two times. The two
+# functions get a place in an answer, and tell if this value has that type.
+
+
+def _is_json_in_row(body: Any, place: Place) -> bool:
+    if len(place) != 3 or place[0] != "rows":
+        return False
+    types, column = body.get("types"), place[2]
+    is_known = type(types) is list and type(column) is int and column < len(types)
+    return is_known and types[column] == "json"
+
+
+def _is_json_in_record(body: Any, place: Place, collection: str | None = None) -> bool:
+    if len(place) != 4 or place[0] not in ("defaults", "records", "states", "changes"):
+        return False
+    entry, types = body[place[0]][place[1]], body.get("types")
+    if place[2] not in _STATES or not isinstance(entry, dict) or not isinstance(types, dict):
+        return False
+    name = entry.get("collection", collection)
+    fields = types.get(name) if type(name) is str else None
+    return isinstance(fields, dict) and fields.get(place[3]) == "json"
+
+
 def result(answer: Answer) -> Result:
-    body = _object(answer)
+    body = _object(answer, _is_json_in_row)
     columns, types = _list_of(body, "columns", str), _list_of(body, "types", str)
     rows = _list_of(body, "rows", list)
     if len(columns) != len(types) or any(len(row) != len(columns) for row in rows):
@@ -177,7 +248,7 @@ def _with_floats(value: Any) -> Any:
         return float(value)
     if type(value) is list:
         return [_with_floats(part) for part in value]
-    if type(value) is dict:
+    if isinstance(value, dict):
         return {name: _with_floats(part) for name, part in value.items()}
     return value
 
@@ -202,7 +273,7 @@ def _typed(entries: list[dict[str, Any]], types: Types, collection: str | None =
                 entry["id"] = _to_int(entry["id"])
             name = entry.get("collection", collection)
             fields = types.get(name, {}) if type(name) is str else {}
-            for state in ("before", "after", "record"):
+            for state in _STATES:
                 # It is also None or "purged".
                 values = entry.get(state)
                 if type(values) is not dict:
@@ -227,7 +298,7 @@ def _ids(body: dict[str, Any]) -> list[int]:
 
 
 def write(answer: Answer) -> WriteResult:
-    body = _object(answer)
+    body = _object(answer, _is_json_in_record)
     if body.get("committed") is not True:
         raise ProtocolError(detail="the answer does not say that the data is saved")
     types, defaults = _types(body), _list_of(body, "defaults", dict, [])
@@ -243,7 +314,7 @@ def write(answer: Answer) -> WriteResult:
 
 
 def dry_run(answer: Answer) -> DryRunResult:
-    body = _object(answer)
+    body = _object(answer, _is_json_in_record)
     if body.get("dry_run") is not True or body.get("committed") is not False:
         raise ProtocolError(detail="the answer is not the one of a dry run")
     types, records = _types(body), _list_of(body, "records", dict)
@@ -257,7 +328,7 @@ def dry_run(answer: Answer) -> DryRunResult:
 
 
 def history(answer: Answer, collection: str | None = None) -> HistoryPage:
-    body = _object(answer)
+    body = _object(answer, lambda all_, place: _is_json_in_record(all_, place, collection))
     name = "states" if "states" in body else "changes"
     types, entries = _types(body), _list_of(body, name, dict)
     _typed(entries, types, collection)
@@ -310,11 +381,16 @@ def backup(answer: Answer) -> BackupResult:
 
 
 def server_error(answer: Answer) -> tuple[str | None, ServerMessage | None]:
-    """Returns the code and the message, or two times ``None`` when another program answered."""
+    """Returns the code and the message, or two times ``None`` when another program answered.
+
+    An answer with a repeated name can say two things, so it is an error.
+    """
     try:
         error = _get(_object(answer), "error", dict)
         message = _get(error, "message", str)
-    except ProtocolError:
+    except ProtocolError as wrong:
+        if wrong.code == "repeated_name":
+            raise
         return None, None
     code, hint = error.get("code"), error.get("hint")
     start, end, position = error.get("start"), error.get("end"), error.get("position")

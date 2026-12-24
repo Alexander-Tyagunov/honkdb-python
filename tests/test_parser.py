@@ -243,7 +243,7 @@ class Parser(Attack):
             except ValueError:
                 expected = ProtocolError
             try:
-                got = read_json(bytes(broken), MAX_VALUES)
+                got = read_json(bytes(broken), MAX_VALUES, lambda *_: True)
             except ProtocolError as error:
                 self.assertEqual(error.code, "invalid_answer")
                 got = ProtocolError
