@@ -202,7 +202,8 @@ class Sharing(Attack):
 
         server = self.false(reply, extra=wait, reads_body=False)
         with kind(server.url, MARKER, retries=0) as client:
-            content = bytes(4 << 20)
+            # More than the system keeps for a server that does not read: 8 MiB on macOS.
+            content = bytes(20 << 20)
             with self.assertRaises(lobsterdb.LobsterError):
                 client.upload_file("a", 1, "f", name="n", content=content)
             self.assertTrue(client.health())
