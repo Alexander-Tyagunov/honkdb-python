@@ -400,12 +400,27 @@ def _has_wrong_id(change: object) -> bool:
     return id is not None and not _is_id(id)
 
 
+def _has_wrong_expected(change: object) -> bool:
+    """Is there an ``expected`` without a field? Without the member, a write compares nothing."""
+    if not isinstance(change, dict) or "expected" not in change:
+        return False
+    expected = change["expected"]
+    return not isinstance(expected, dict) or not expected
+
+
 def _changes(
     operation: str, changes: Sequence[Mapping[str, Any]], reason: str | None
 ) -> dict[str, Any]:
     if isinstance(changes, Mapping | str | bytes) or not isinstance(changes, Sequence):
         raise ConfigError(operation=operation, detail="changes must be a list of dictionaries")
     copy = _copy(operation, list(changes))
+    for position, change in enumerate(copy, 1):
+        if _has_wrong_expected(change):
+            raise ConfigError(
+                operation=operation,
+                detail=f"expected in change {position} must be a dictionary with at least one "
+                "field. For a write that compares nothing, leave expected out",
+            )
     if any(_has_wrong_id(change) for change in copy):
         raise ConfigError(
             operation=operation,

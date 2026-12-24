@@ -209,6 +209,9 @@ An `update` or a `delete` in `write` can have `expected`: the values that you re
 now, the server saves nothing of the whole call, and you get a `RecordChangedError`. The client does not send the write
 again. Read the record again, and decide then.
 
+The client refuses an `expected` that is `None`, `{}` or not a dictionary, and sends nothing. Leave it out for a write
+that compares nothing. In `expected`, a field with `None` means that the field is still empty.
+
 ```json
 {"op": "update", "collection": "bills", "id": 7, "expected": {"status": "sent"}, "record": {"status": "paid"}}
 ```
