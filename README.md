@@ -37,6 +37,34 @@ Blue Pot 137.99
 White Desk 136.99
 ```
 
+## Change a record
+
+`edit` reads the fields that you name, gives them to your function and saves what it returns. When another program
+changed one of these fields in the meantime, the client reads them again and runs the function again, so no change gets
+lost. This needs a token with the role `write`. **This example changes item 2.** Try it with the demo shop.
+
+```python
+import os
+
+import lobsterdb
+
+with lobsterdb.Client("http://127.0.0.1:7600", os.environ["LOBSTER_TOKEN"]) as db:
+    try:
+        db.edit("items", 2, ["quantity"], lambda item: {"quantity": item["quantity"] + 1})
+    except lobsterdb.UnknownOutcomeError:
+        raise SystemExit("Saved or not: look before you do it again") from None
+    except lobsterdb.LobsterError as error:
+        raise SystemExit(f"Not saved: {error}") from None
+    print("item 2 has one more")
+```
+
+```text
+item 2 has one more
+```
+
+**The function can run up to 5 times.** So it must not send a mail, charge money or do anything else outside the
+database. The [guide](docs/guide.md#change-a-record) has the rules.
+
 ## Write
 
 All changes of one call are saved, or none. This needs a token with the role `write`. **This example changes product 1

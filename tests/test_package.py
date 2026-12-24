@@ -16,6 +16,7 @@ FILES = [
     "_async.py",
     "_call.py",
     "_decode.py",
+    "_edit.py",
     "_http.py",
     "_model.py",
     "_requests.py",

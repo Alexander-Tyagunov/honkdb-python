@@ -245,7 +245,10 @@ def has_path(body: Any, path: str) -> bool:
     return True
 
 
-def kind_of(status: int) -> type[lobsterdb.LobsterError]:
+def kind_of(error: lobsterdb.LobsterError) -> type[lobsterdb.LobsterError]:
+    status = error.status or 0
+    if error.code == "record_changed":
+        return lobsterdb.RecordChangedError
     if status in (401, 403):
         return lobsterdb.AuthError
     if status in (429, 503):
@@ -333,7 +336,7 @@ class Conformance(unittest.TestCase):
             return case["answer"]["status"], {}
         except lobsterdb.LobsterError as error:
             self.assertIsNotNone(error.status, f"{case['name']}: {error}")
-            self.assertIs(type(error), kind_of(error.status), case["name"])
+            self.assertIs(type(error), kind_of(error), case["name"])
             return error.status, of_error(error)
 
     def check(self, kind: Any, name: str) -> Counter[str]:
