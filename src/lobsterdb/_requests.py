@@ -10,7 +10,7 @@ import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import Any, Generic, TypeVar
+from typing import Any, Generic, TypeVar, cast
 from urllib.parse import quote
 
 from . import _decode
@@ -89,7 +89,7 @@ def query(
 ) -> Request[Result]:
     if not isinstance(text, str):
         raise ConfigError(operation="query", detail="the query must be a text")
-    body: dict[str, Any] = {"query": text}
+    body: dict[str, Any] = {"query": exact(text)}
     if params is not None:
         body["params"] = _params(params)
     if max_rows is not None:
@@ -100,14 +100,14 @@ def query(
 
 
 def _params(params: Mapping[str, Any]) -> dict[str, Any]:
-    if not isinstance(params, Mapping) or not all(
-        isinstance(name, str) and _NAME.fullmatch(name) for name in params
-    ):
+    pairs = list(params.items()) if isinstance(params, Mapping) else [(None, None)]
+    if not all(isinstance(name, str) and _NAME.fullmatch(name) for name, _ in pairs):
         raise ConfigError(
             operation="query", detail="params must be a dictionary with the names, without the $"
         )
     body: dict[str, Any] = {}
-    for name, value in params.items():
+    for name, value in pairs:
+        name = exact(name)
         is_list = isinstance(value, list | tuple | set | frozenset)
         found = [_param(one) for one in (value if is_list else [value])]
         if None in found:
@@ -127,7 +127,7 @@ def _param(value: object) -> tuple[object] | None:
     """Returns the JSON form of one value in a tuple, or ``None``."""
     kind = None
     if isinstance(value, Param):
-        kind, value = value.type, value.value
+        kind, value = exact(value.type), exact(value.value)
         if not isinstance(kind, str) or not PARAM_TYPE.fullmatch(kind):
             raise ConfigError(
                 operation="query",
@@ -145,7 +145,7 @@ def _param(value: object) -> tuple[object] | None:
             if kind.startswith("link ") and value is not None and not _is_id(value):
                 return None
     elif value is None or isinstance(value, str | bool | int):
-        return (value,)
+        return (exact(value),)
     elif isinstance(value, float):
         kind = "float"
     elif isinstance(value, Decimal):
@@ -157,8 +157,8 @@ def _param(value: object) -> tuple[object] | None:
     else:
         return None
     try:
-        plain = value if isinstance(value, str | int | float | None) else _plain(value)
-    except TypeError:
+        plain = exact(value) if isinstance(value, str | int | float | None) else _plain(value)
+    except (TypeError, OverflowError):
         return None
     if isinstance(plain, float) and not math.isfinite(plain):
         return None
@@ -174,7 +174,7 @@ def write(
         "POST",
         "/v1/write",
         _decode.write,
-        _json_body(operation, body),
+        _dumped(operation, body),
         changes_data=True,
         can_retry=False,
     )
@@ -187,7 +187,7 @@ def dry_run(changes: Sequence[Mapping[str, Any]]) -> Request[DryRunResult]:
         "POST",
         "/v1/write",
         _decode.dry_run,
-        _json_body("dry_run", body),
+        _dumped("dry_run", body),
         # It saves nothing, but it goes to the address for writes. Only a read is sent again.
         can_retry=False,
     )
@@ -208,7 +208,7 @@ def history(
         )
     body: dict[str, Any] = {}
     if collection is not None:
-        body["collection"] = collection
+        body["collection"] = collection = exact(collection)
     numbers = {"id": id, "change": change, "before": before, "limit": limit}
     for name, value in numbers.items():
         if value is not None:
@@ -235,6 +235,7 @@ def upload_file(
         media_type = "application/octet-stream"
     elif not isinstance(media_type, str) or not _MEDIA_TYPE.fullmatch(media_type):
         raise ConfigError(operation="upload_file", detail="the media type is not valid")
+    name = exact(name)
     coded = _encoded(name)
     if coded is None or len(name.encode("utf-8")) > 255 or _is_bad_file_name(name):
         # The name stays out of the text, because it can be private.
@@ -249,7 +250,7 @@ def upload_file(
         _file_target("upload_file", {"collection": collection, "id": id, "field": field}),
         _decode.upload,
         data,
-        content_type=media_type,
+        content_type=exact(media_type),
         file_name=coded,
         changes_data=True,
         can_retry=False,
@@ -303,6 +304,21 @@ def whole(value: object, name: str, least: int = 1) -> int:
     return value
 
 
+def exact(value: T) -> T:
+    """Returns a text or a number of a class of the caller as one of Python itself.
+
+    Such a class can give another text each time, so that not the checked one goes to the server.
+    """
+    found: object = value
+    if isinstance(value, str):
+        found = str.__str__(value)
+    elif isinstance(value, int) and not isinstance(value, bool):
+        found = int.__int__(value)
+    elif isinstance(value, float):
+        found = float.__float__(value)
+    return cast(T, found)
+
+
 def _is_id(value: object) -> bool:
     """Is this the id of a record, as a number or as a text without a sign and zeros before it?"""
     if isinstance(value, str) and _ID.fullmatch(value):
@@ -311,11 +327,11 @@ def _is_id(value: object) -> bool:
 
 
 def _has_wrong_id(change: object) -> bool:
-    if not isinstance(change, Mapping):
+    if not isinstance(change, dict):
         return False
     # The server says what is wrong with an operation that is not known here.
     place = change.get("record") if change.get("op") == "insert" else change
-    id = place.get("id") if isinstance(place, Mapping) else None
+    id = place.get("id") if isinstance(place, dict) else None
     return id is not None and not _is_id(id)
 
 
@@ -324,15 +340,18 @@ def _changes(
 ) -> dict[str, Any]:
     if isinstance(changes, Mapping | str | bytes) or not isinstance(changes, Sequence):
         raise ConfigError(operation=operation, detail="changes must be a list of dictionaries")
-    if any(_has_wrong_id(change) for change in changes):
+    # The check and the request use this copy. An object of the caller could give another value the
+    # second time.
+    plain = _copy(operation, list(changes))
+    if any(map(_has_wrong_id, plain)):
         raise ConfigError(
             operation=operation,
             detail="an id must be a whole number from 0 to 2^63-1, as a number or as a text "
             "without a sign and without zeros before it",
         )
-    body: dict[str, Any] = {"changes": list(changes)}
+    body: dict[str, Any] = {"changes": plain}
     if reason is not None:
-        body["reason"] = reason
+        [body["reason"]] = _copy(operation, [reason])
     return body
 
 
@@ -351,6 +370,7 @@ def _file_target(operation: str, parts: Mapping[str, object]) -> str:
 
 
 def _encoded(value: object) -> str | None:
+    value = exact(value)
     if not isinstance(value, str) or not 0 < len(value) <= 1024 or _CONTROL.search(value):
         return None
     try:
@@ -366,42 +386,65 @@ def _plain(value: object) -> object:
         if value.is_finite():
             return format(value, "f")
     elif isinstance(value, datetime.datetime):
-        if value.utcoffset() is not None:
-            return value.astimezone(datetime.UTC).replace(tzinfo=None).isoformat() + "Z"
+        offset = value.utcoffset()
+        if offset is not None:
+            return (value.replace(tzinfo=None) - offset).isoformat() + "Z"
     elif isinstance(value, datetime.date):
         return value.isoformat()
     raise TypeError
 
 
-def _check_names(value: object) -> None:
-    """Refuses names that are not texts. ``json`` would write 1 and "1" as the same name."""
+def _copied(value: object) -> object:
+    """Returns a copy with only the types of JSON. It reads each part of the value one time."""
+    if value is None or isinstance(value, str | int | float):
+        return exact(value)
+    if isinstance(value, list | tuple):
+        return [_copied(part) for part in value]
     if isinstance(value, dict):
-        if not all(isinstance(name, str) for name in value):
+        pairs = list(value.items())
+        # ``json`` would write 1 and "1" as the same name.
+        if not all(isinstance(name, str) for name, _ in pairs):
             raise TypeError
-        value = value.values()
-    elif not isinstance(value, list | tuple):
-        return
-    for part in value:
-        _check_names(part)
+        return {exact(name): _copied(part) for name, part in pairs}
+    return _plain(value)
+
+
+def _no_form(operation: str) -> ConfigError:
+    return ConfigError(
+        operation=operation,
+        detail="a value has no form in JSON. A datetime needs a time zone, a number must be "
+        "finite, and each name in a dictionary must be a text",
+    )
+
+
+def _copy(operation: str, value: list[Any]) -> list[Any]:
+    found = None
+    try:
+        found = cast(list[Any], _copied(value))
+    except (TypeError, ValueError, OverflowError, RecursionError):
+        # These errors can show the value, so they go away here.
+        pass
+    if found is None:
+        raise _no_form(operation)
+    return found
 
 
 def _json_body(operation: str, body: Mapping[str, Any]) -> bytes:
+    [plain] = _copy(operation, [body])
+    return _dumped(operation, plain)
+
+
+def _dumped(operation: str, plain: Mapping[str, Any]) -> bytes:
+    """Writes a value that :func:`_copy` made."""
     data = None
     try:
-        _check_names(body)
-        text = json.dumps(
-            body, ensure_ascii=False, allow_nan=False, separators=(",", ":"), default=_plain
-        )
+        text = json.dumps(plain, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
         data = text.encode("utf-8")
     except (TypeError, ValueError, RecursionError):
         # These errors can show the value, so they go away here.
         pass
     if data is None:
-        raise ConfigError(
-            operation=operation,
-            detail="a value has no form in JSON. A datetime needs a time zone, a number must be "
-            "finite, and each name in a dictionary must be a text",
-        )
+        raise _no_form(operation)
     return checked_size(operation, data)
 
 

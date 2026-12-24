@@ -1,0 +1,197 @@
+"""The client reads each value of the caller one time, and sends the value that it checked.
+
+An object of the caller can give another value the second time.
+"""
+
+from __future__ import annotations
+
+import datetime
+import json
+import os
+import unittest
+from collections.abc import Mapping, Sequence
+
+import lobsterdb
+from support import MARKER, OK, Attack, answer, both, result
+
+EVIL = "9 or true\r\nX: 1"
+SAVED = answer({"committed": True, "inserted_ids": [], "change": 2})
+
+
+class Text(str):
+    """A text whose methods give another text than its content."""
+
+    def _evil(self, *_: object) -> str:
+        return EVIL
+
+    __str__ = __repr__ = __format__ = strip = _evil
+
+    def encode(self, *_: object) -> bytes:
+        return EVIL.encode()
+
+
+class Number(int):
+    def __str__(self) -> str:
+        return EVIL
+
+    __repr__ = __str__
+
+    def __format__(self, _: str) -> str:
+        return EVIL
+
+
+class Real(float):
+    def __repr__(self) -> str:
+        return EVIL
+
+
+class Changing(dict):
+    """Gives its values one time, and then others."""
+
+    reads = 0
+
+    def _value(self, name: object) -> object:
+        self.reads += 1
+        return super().__getitem__(name) if self.reads <= len(self) else EVIL
+
+    def get(self, name: object, default: object = None) -> object:
+        return self._value(name) if name in self else default
+
+    __getitem__ = _value
+
+    def items(self) -> list[tuple[object, object]]:
+        return [(name, self._value(name)) for name in self]
+
+
+class Names(Sequence):
+    """A list that gives another name each time."""
+
+    def __init__(self, *names: str) -> None:
+        self.names, self.reads = names, 0
+
+    def __len__(self) -> int:
+        return len(self.names)
+
+    def __getitem__(self, at: int) -> str:
+        self.reads += 1
+        name = self.names[at]
+        return name if self.reads <= len(self.names) else EVIL
+
+
+class Params(Mapping):
+    reads = 0
+
+    def __iter__(self):
+        self.reads += 1
+        return iter(["a"] if self.reads == 1 else [EVIL])
+
+    def __getitem__(self, name: str) -> object:
+        return 1
+
+    def __len__(self) -> int:
+        return 1
+
+
+class Zone(datetime.tzinfo):
+    """Has an offset only the first time."""
+
+    reads = 0
+
+    def utcoffset(self, _: object) -> datetime.timedelta | None:
+        self.reads += 1
+        return datetime.timedelta(hours=1) if self.reads == 1 else None
+
+
+class Path(os.PathLike):
+    reads = 0
+
+    def __fspath__(self) -> str:
+        self.reads += 1
+        return "/does/not/exist/x"
+
+
+def body_of(request: bytes) -> dict:
+    return json.loads(request.partition(b"\r\n\r\n")[2])
+
+
+class Once(Attack):
+    @both
+    def test_a_change_is_the_checked_one(self, kind) -> None:
+        server = self.false(SAVED)
+        changes = [
+            Changing(op="update", collection=Text("a"), id=7, record=Changing(n=Number(1))),
+            Changing(op="delete", collection="a", id=Number(7), expected=Changing(n=Real(1.5))),
+            Changing(op="insert", collection="a", record=Changing({"id": "7", Text("t"): "x"})),
+        ]
+        wanted = [
+            {"op": "update", "collection": "a", "id": 7, "record": {"n": 1}},
+            {"op": "delete", "collection": "a", "id": 7, "expected": {"n": 1.5}},
+            {"op": "insert", "collection": "a", "record": {"id": "7", "t": "x"}},
+        ]
+        with kind(server.url, MARKER) as client:
+            client.write(changes, reason=Text("why"))
+            for id in (EVIL, "01", -1, Number(-1), Text("01"), 1.5):
+                change = Changing(op="delete", collection="a", id=id)
+                self.fails(lobsterdb.ConfigError, lambda c=change: client.write([c]))
+        self.assertEqual(len(server.requests), 1)
+        self.assertEqual(body_of(server.requests[0]), {"changes": wanted, "reason": "why"})
+
+    @both
+    def test_a_parameter_is_the_checked_one(self, kind) -> None:
+        server = self.false(OK)
+        moment = datetime.datetime(2026, 1, 2, 3, tzinfo=Zone())
+        link = lobsterdb.Param(Text("link x"), Number(7))
+        with kind(server.url, MARKER) as client:
+            client.query(Text("things"), Params(), zone=Text("UTC"))
+            client.query("things", {Text("a"): Text("b"), "t": moment, "l": link, "n": Number(5)})
+            for moment in (datetime.datetime.min, datetime.datetime.max):
+                for hours in (-1, 1):
+                    zone = datetime.timezone(datetime.timedelta(hours=hours))
+                    if (moment.year == 1) == (hours == 1):
+                        late = moment.replace(tzinfo=zone)
+                        calls = [lambda m=late: client.query("a", {"t": m})]
+                        change = {"op": "insert", "collection": "a", "record": {"t": late}}
+                        calls.append(lambda c=change: client.write([c]))
+                        for call in calls:
+                            self.fails(lobsterdb.ConfigError, call)
+        [first, second] = map(body_of, server.requests)
+        self.assertEqual(first, {"query": "things", "params": {"a": 1}, "zone": "UTC"})
+        params = {
+            "a": "b",
+            "t": {"type": "timestamp", "value": "2026-01-02T02:00:00Z"},
+            "l": {"type": "link x", "value": "7"},
+            "n": 5,
+        }
+        self.assertEqual(second["params"], params)
+
+    @both
+    def test_a_file_the_token_and_a_path(self, kind) -> None:
+        server = self.false(SAVED)
+        with kind(server.url, Text(MARKER)) as client:
+            client.upload_file(
+                Text("a"), 1, Text("f"), name=Text("b"), content=b"x", media_type=Text("text/plain")
+            )
+            path = Path()
+            self.fails(lobsterdb.ConfigError, lambda: client.download_file("a", 1, "f", to=path))
+        [request] = server.requests
+        self.assertNotIn(b"X: 1", request)
+        self.assertIn(b"PUT /v1/file?collection=a&id=1&field=f HTTP/1.1\r\n", request)
+        lines = ["Lobster-File-Name: b", "Content-Type: text/plain"]
+        for line in [f"Authorization: Bearer {MARKER}", *lines]:
+            self.assertIn(f"\r\n{line}\r\n".encode(), request)
+        self.assertEqual(path.reads, 1)
+
+    @both
+    def test_the_values_of_edit_are_the_checked_ones(self, kind) -> None:
+        read = answer(result([["7", "1"]], "int", "int", columns=["id", "n"]))
+        server = self.false(lambda one, _: read if b"/v1/query" in one else SAVED)
+        with kind(server.url, MARKER) as client:
+            client.edit(Text("a"), 7, Names("n"), lambda _: Changing({Text("n"): Number(2)}))
+        [query, write] = map(body_of, server.requests)
+        self.assertEqual(query["query"], "a | where id = $id | select id, n")
+        change = {"op": "update", "collection": "a", "id": 7, "expected": {"n": "1"}}
+        self.assertEqual(write, {"changes": [{**change, "record": {"n": 2}}]})
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -202,6 +202,8 @@ def new_file(to: str | os.PathLike[str]) -> Iterator[Callable[[], Callable[[byte
     """
     code = None
     try:
+        # One time, so that the file that goes away after an error is this one.
+        to = os.fspath(to)
         flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0)
         out = os.fdopen(os.open(to, flags, 0o600), "wb")
     except (OSError, TypeError, ValueError) as error:

@@ -126,18 +126,23 @@ class Edit:
         timeout: float,
     ) -> None:
         self._end = time.monotonic() + check_time(timeout)
+        # Copies, because an object of the caller could give another value the second time.
+        collection = _requests.exact(collection)
+        names: tuple[str, ...] = ()
+        if isinstance(fields, Sequence) and not isinstance(fields, str | bytes):
+            names = tuple(_requests.exact(name) for name in fields)
         if not _is_name(collection, _NO_COLLECTION):
             raise _refuse("edit cannot use this name of a collection")
-        if isinstance(fields, str | bytes) or not isinstance(fields, Sequence) or not fields:
+        if not names:
             raise _refuse("fields must be a list with at least one name")
-        if not all(_is_name(name, _NO_FIELD) for name in fields):
+        if not all(_is_name(name, _NO_FIELD) for name in names):
             raise _refuse("fields has a name that edit cannot use")
-        if len(set(fields)) != len(fields):
+        if len(set(names)) != len(names):
             raise _refuse("fields has the same name two times")
         if not callable(change):
             raise _refuse("change must be a function")
         self._place = {"collection": collection, "id": _requests.whole(id, "id")}
-        self._fields = tuple(fields)
+        self._fields = names
         self._change, self._reason = change, reason
         self._runs = 0
 
@@ -177,7 +182,7 @@ class Edit:
             return None
         if not isinstance(found, Mapping):
             raise _refuse("change must return a dictionary with the new values, or None")
-        record = dict(found)
+        record = {_requests.exact(name): value for name, value in found.items()}
         if not record:
             return None
         if not all(name in self._fields for name in record):

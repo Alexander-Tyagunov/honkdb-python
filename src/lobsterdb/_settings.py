@@ -91,7 +91,7 @@ def read_token(token: str) -> Hidden:
     """Returns the complete header line. Only the function that sends it reveals it."""
     line = None
     if isinstance(token, str) and _TOKEN.fullmatch(token):
-        line = Hidden(f"Authorization: Bearer {token}\r\n".encode("ascii"))
+        line = Hidden(b"Authorization: Bearer " + str.__str__(token).encode("ascii") + b"\r\n")
     del token
     if line is None:
         raise ConfigError(
@@ -146,7 +146,8 @@ class Limits:
 
     def __post_init__(self) -> None:
         for name in ("timeout", "file_timeout", "connect_timeout"):
-            check_time(getattr(self, name), name)
+            # This number, and not the object of the caller, is the limit.
+            object.__setattr__(self, name, check_time(getattr(self, name), name))
         if type(self.retries) is not int or not 0 <= self.retries <= 5:
             raise ConfigError(detail="retries must be a whole number from 0 to 5")
         if type(self.max_connections) is not int or not 1 <= self.max_connections <= 256:
@@ -159,6 +160,8 @@ class Limits:
 
 def check_time(seconds: float, name: str = "timeout") -> float:
     is_number = isinstance(seconds, int | float) and not isinstance(seconds, bool)
-    if not is_number or not 0 < seconds <= 3600:
+    # Before the change to a float, because a very large whole number has none.
+    found = float(seconds) if is_number and 0 < seconds <= 3600 else 0.0
+    if not 0 < found <= 3600:
         raise ConfigError(detail=f"{name} must be more than 0 and at most 3600 seconds")
-    return float(seconds)
+    return found
