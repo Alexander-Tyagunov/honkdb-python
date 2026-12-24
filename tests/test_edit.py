@@ -191,8 +191,6 @@ class Server(unittest.TestCase):
                 self.assertEqual(newest["change"], saved.change)
                 self.assertEqual((newest["reason"], self.value(id, "s")), (f"why {id}", "new"))
 
-    # The server of 53f76d8 writes this number with 309 digits, and does not read them again.
-    @unittest.expectedFailure
     def test_the_largest_float_comes_back(self) -> None:
         id = self.add(f=1.7976931348623157e308)
         with self.client() as client:
