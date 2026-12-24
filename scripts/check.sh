@@ -23,7 +23,7 @@ PYTHONPATH=src:tests "$PYTHON" -W error::ResourceWarning -m unittest discover -s
 
 echo "== types"
 if "$PYTHON" -c "import mypy" 2>/dev/null; then
-  "$PYTHON" -m mypy --strict --cache-dir /dev/null src || failed="$failed types"
+  "$PYTHON" -m mypy --strict --cache-dir /dev/null src examples || failed="$failed types"
 else
   echo "MISSING: mypy. Install it as requirements-dev.txt says." >&2
   failed="$failed types(no-mypy)"

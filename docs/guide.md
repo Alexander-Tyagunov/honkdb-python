@@ -114,11 +114,12 @@ All changes of one call are saved, or none. This needs a token with the role `wr
 ```python
 import os
 from decimal import Decimal
+from typing import Any
 
 import lobsterdb
 
 price = Decimal("24.50")
-changes = [
+changes: list[dict[str, Any]] = [
     {"op": "insert", "collection": "products", "record": {"name": "Lamp", "price": price}},
     {"op": "update", "collection": "products", "id": 1, "record": {"price": price}},
     {"op": "delete", "collection": "items", "id": 1},

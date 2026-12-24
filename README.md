@@ -44,11 +44,12 @@ and deletes item 1.** Try it with the demo shop.
 ```python
 import os
 from decimal import Decimal
+from typing import Any
 
 import lobsterdb
 
 price = Decimal("24.50")
-changes = [
+changes: list[dict[str, Any]] = [
     {"op": "insert", "collection": "products", "record": {"name": "Lamp", "price": price}},
     {"op": "update", "collection": "products", "id": 1, "record": {"price": price}},
     {"op": "delete", "collection": "items", "id": 1},
