@@ -37,6 +37,9 @@ Blue Pot 137.99
 White Desk 136.99
 ```
 
+**An error tool that records local variables can see the data that your program gives to the client.** It does not find
+the token in the variables of the client, but it can find it in your own ones.
+
 ## Change a record
 
 `edit` reads the fields that you name, gives them to your function and saves what it returns. When another program

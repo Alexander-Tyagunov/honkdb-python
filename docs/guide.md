@@ -359,6 +359,8 @@ did you mean 'price'?
   `result.rows` or an entry of the history to a log, the data is there.
 - **Your own variables still hold the token.** If you use an error tool that records local variables, turn that off for
   the code that creates the client.
+- **An error tool that records local variables can also see the data that your program gave to the client**, such as the
+  records of a write and the values in `params`. It does not find the token in the variables of the client.
 - A program that watches Python from inside, such as a debugger or a monitoring agent, can read all of the memory, also
   the token. Give the client a token with the smallest role that is sufficient.
 
