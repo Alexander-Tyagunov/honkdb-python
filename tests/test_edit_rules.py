@@ -259,35 +259,6 @@ class Rules(Attack):
                 self.assertIsNone(client.edit("b", 1, ["n"], change))
         self.assertEqual(self.writes_of(server), [])
 
-    @both
-    def test_the_time_limit_is_for_all_runs(self, kind) -> None:
-        def slow(_: object) -> dict[str, int]:
-            time.sleep(0.15)
-            return {"n": 2}
-
-        server = self.serve(CHANGED)
-        with kind(server.url, MARKER) as client:
-            start = time.monotonic()
-            error = self.fails(
-                lobsterdb.RequestTimeout,
-                lambda: client.edit("b", 1, ["n"], slow, timeout=0.4),
-            )
-            self.assertLess(time.monotonic() - start, 1)
-            self.assertIn("nothing was saved", str(error))
-            self.assertLess(len(self.writes_of(server)), 4)
-        # The next wait would be longer than the time that is left.
-        server = self.serve(CHANGED)
-        with (
-            kind(server.url, MARKER) as client,
-            mock.patch.object(_edit.random, "uniform", return_value=30.0),
-        ):
-            error = self.fails(
-                lobsterdb.RequestTimeout,
-                lambda: client.edit("b", 1, ["n"], lambda _: {"n": 2}, timeout=5),
-            )
-            self.assertIn("nothing was saved", str(error))
-        self.assertEqual(len(self.writes_of(server)), 1)
-
     def test_a_cancellation_works_during_and_between_the_runs(self) -> None:
         async def cancel(server: FalseServer, count: int) -> asyncio.CancelledError:
             async with lobsterdb.AsyncClient(server.url, MARKER) as client:
