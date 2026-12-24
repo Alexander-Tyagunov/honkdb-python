@@ -27,6 +27,23 @@ PROGRAMS = {
 # It is empty, and goes away at the end of the tests.
 _HOME = tempfile.TemporaryDirectory(prefix="lobster-sdk-home-")
 atexit.register(_HOME.cleanup)
+_started: list[subprocess.Popen[str]] = []
+
+
+@atexit.register
+def _stop_all() -> None:
+    """After Ctrl+C, the end of a test does not stop its programs. The folders go away after it."""
+    for process in _started:
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+
+
+def _interrupt(*_: object) -> None:
+    raise KeyboardInterrupt
+
+
+signal.signal(signal.SIGTERM, _interrupt)
 
 
 def start(
@@ -35,12 +52,14 @@ def start(
     """Starts a program of the list. ``variables`` are all that it gets, with an empty home."""
     if not PROGRAMS[name].is_file():
         raise FileNotFoundError(f"no program {name}: LOBSTER_BIN must name the server")
-    return subprocess.Popen(
+    process = subprocess.Popen(
         [str(PROGRAMS[name]), *map(str, arguments)],
         env={"HOME": _HOME.name, "LC_ALL": "C", **(variables or {})},
         text=True,
         **options,
     )
+    _started.append(process)
+    return process
 
 
 def run(name: str, *arguments: object, text: str = "", limit: float = 60, **options: Any) -> str:

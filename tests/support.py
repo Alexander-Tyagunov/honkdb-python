@@ -51,7 +51,9 @@ class RealServer:
         self.url = found[0]
         self.port = int(self.url.rsplit(":", 1)[1])
         self.log: list[str] = []
-        self._reader = threading.Thread(target=lambda: self.log.extend(self._process.stderr))
+        self._reader = threading.Thread(
+            target=lambda: self.log.extend(self._process.stderr), daemon=True
+        )
         self._reader.start()
 
     def command(self, *arguments: object) -> str:
