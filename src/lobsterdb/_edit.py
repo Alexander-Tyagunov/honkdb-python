@@ -9,7 +9,6 @@ import json
 import random
 import re
 import time
-import unicodedata
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -29,20 +28,26 @@ from ._settings import check_time
 Change = Callable[[dict[str, Any]], Mapping[str, Any] | None]
 
 MAX_RUNS = 5
-# LobsterQuery gives these words a meaning, also in capital letters.
-_RESERVED = frozenset("id and or not in contains starts_with true false null desc".split())
+# LobsterQuery has no quotes for a name, so only these texts can go into a query. The list has each
+# control character and each white space of Unicode. The server decides about all other letters.
+_NAME = re.compile(
+    r"(?![0-9])[^\x00-/:-@\[-^`{-\xa0"
+    r"\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ud800-\udfff]+"
+)
+# These words are something else than a name in their place of the query.
+_NO_COLLECTION = re.compile("select|from", re.ASCII | re.IGNORECASE)
+_NO_FIELD = re.compile("(?-i:id)|not|true|false|null", re.ASCII | re.IGNORECASE)
 _SPACE = re.compile(r"[ \t\n\r]*")
 _START = b'{"changes":[{'
 
 
-def _is_name(value: object) -> bool:
-    """Can this be the name of a collection or a field? Such a name cannot change a query."""
+def _is_name(value: object, refused: re.Pattern[str]) -> bool:
+    """Does the query read this text as one name, and as nothing else?"""
     return (
         isinstance(value, str)
-        and (value[:1] == "_" or value[:1].isalpha())
-        and all(one == "_" or unicodedata.category(one)[0] in "LMN" for one in value)
+        and _NAME.fullmatch(value) is not None
         and len(value.encode("utf-8")) <= 100
-        and value.lower() not in _RESERVED
+        and refused.fullmatch(value) is None
     )
 
 
@@ -89,20 +94,21 @@ def _parts(text: str, at: int) -> Iterator[tuple[str | None, int, int]]:
             at = skip(at + 1)
 
 
-def _read(answer: Answer, *, fields: tuple[str, ...]) -> Read:
+def _read(answer: Answer, *, id: object, fields: tuple[str, ...]) -> Read:
     found = _decode.result(answer)
-    if found.columns != fields or len(found.rows) > 1:
+    if found.columns != ("id", *fields) or [row[0] for row in found.rows] not in ([], [id]):
         raise ProtocolError(detail="the answer has not the fields of one record")
+    types = found.types[1:]
     if not found.rows:
-        return Read(found.types, False, {}, {})
+        return Read(types, False, {}, {})
     text = answer.body.decode("utf-8")
     [rows] = [at for name, at, _ in _parts(text, text.index("{")) if name == "rows"]
     [row] = [at for _, at, _ in _parts(text, rows)]
-    sources = [text[at:end] for _, at, end in _parts(text, row)]
+    sources = [text[at:end] for _, at, end in _parts(text, row)][1:]
     return Read(
-        found.types,
+        types,
         True,
-        dict(zip(fields, found.rows[0], strict=True)),
+        dict(zip(fields, found.rows[0][1:], strict=True)),
         dict(zip(fields, sources, strict=True)),
     )
 
@@ -120,12 +126,12 @@ class Edit:
         timeout: float,
     ) -> None:
         self._end = time.monotonic() + check_time(timeout)
-        if not _is_name(collection):
-            raise _refuse("this is not the name of a collection")
+        if not _is_name(collection, _NO_COLLECTION):
+            raise _refuse("edit cannot use this name of a collection")
         if isinstance(fields, str | bytes) or not isinstance(fields, Sequence) or not fields:
             raise _refuse("fields must be a list with at least one name")
-        if not all(_is_name(name) for name in fields):
-            raise _refuse("fields has a text that is not the name of a field, or it has id")
+        if not all(_is_name(name, _NO_FIELD) for name in fields):
+            raise _refuse("fields has a name that edit cannot use")
         if len(set(fields)) != len(fields):
             raise _refuse("fields has the same name two times")
         if not callable(change):
@@ -143,14 +149,14 @@ class Edit:
 
     def read(self) -> _requests.Request[Read]:
         # The names were checked. The id is a value, so it goes into the parameters.
-        names = ", ".join(self._fields)
+        names = ", ".join(("id", *self._fields))
         text = f"{self._place['collection']} | where id = $id | select {names}"
         query = _requests.query(text, {"id": self._place["id"]}, 1, None)
         return _requests.Request(
             "edit",
             query.method,
             query.target,
-            functools.partial(_read, fields=self._fields),
+            functools.partial(_read, id=self._place["id"], fields=self._fields),
             query.body,
         )
 

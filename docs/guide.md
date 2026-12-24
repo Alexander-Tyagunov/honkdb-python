@@ -213,8 +213,8 @@ again. Read the record again, and decide then.
 {"op": "update", "collection": "bills", "id": 7, "expected": {"status": "sent"}, "record": {"status": "paid"}}
 ```
 
-`edit` refuses a field whose name is a word of the query language in capital letters, such as `True` or `AND`. You can
-still change it with an `update` and its own `expected`.
+`edit` cannot use a field with the name `not`, `true`, `false` or `null`, also in capital letters, because the query
+language has no quotes for a name. You can still change such a field with an `update` and its own `expected`.
 
 ### When the answer is lost
 
