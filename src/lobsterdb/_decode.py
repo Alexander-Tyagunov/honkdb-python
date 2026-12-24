@@ -320,15 +320,17 @@ def write(answer: Answer) -> WriteResult:
     body = _object(answer, _is_json_in_record)
     if body.get("committed") is not True:
         raise ProtocolError(detail="the answer does not say that the data is saved")
+    is_replayed = answer.headers.get(b"lobster-replayed") == b"yes"
     types, defaults = _types(body), _list_of(body, "defaults", dict, [])
     _typed(defaults, types)
     return WriteResult(
-        inserted_ids=_ids(body, answer.headers.get(b"lobster-replayed") == b"yes"),
+        inserted_ids=_ids(body, is_replayed),
         change=_get(body, "change", int) if "change" in body else None,
         types=types,
         defaults=defaults,
         defaults_complete=_get(body, "defaults_complete", bool, True),
         triggers=_list_of(body, "triggers", dict, []),
+        replayed=is_replayed,
     )
 
 
@@ -388,6 +390,17 @@ def next_page(page: HistoryPage, before: int | None) -> int:
         # Without this check, a wrong server could keep the loop running for ever.
         raise ProtocolError(operation="history", detail="the changes are not in their order")
     return last
+
+
+def key_time(answer: Answer) -> int | None:
+    """Reads for how many seconds the server knows the key of a write, or ``None``."""
+    keys = _object(answer).get("idempotency")
+    if keys is None:
+        return None
+    seconds = keys.get("seconds") if type(keys) is dict else False
+    if seconds is not None and (type(seconds) is not int or seconds < 1):
+        raise ProtocolError(detail="the answer has no valid 'idempotency'")
+    return seconds
 
 
 def text(answer: Answer) -> str:

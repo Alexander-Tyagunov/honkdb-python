@@ -75,6 +75,7 @@ class Answer:
         self.headers: dict[bytes, bytes] = {}
         self.is_done = False
         self.can_reuse = False
+        self.is_cut = False
         self.size = 0
         self._max = max_body
         self._sink = sink
@@ -96,6 +97,7 @@ class Answer:
             if not self._has_started:
                 # The server closed the connection before it answered.
                 raise ConnectionResetError
+            self.is_cut = True
             raise _wrong("the answer is not complete")
         self._has_started = True
         self._buffer += data

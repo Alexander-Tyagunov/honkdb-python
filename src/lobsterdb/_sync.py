@@ -12,7 +12,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from types import TracebackType
 from typing import Any, NoReturn, Self, TypeVar
 
-from . import _call, _decode, _edit, _requests
+from . import _call, _decode, _edit, _keys, _requests
 from ._http import Answer
 from ._model import (
     BackupResult,
@@ -140,6 +140,12 @@ class Client:
 
     The client uses a connection again. With ``reuse_connections=False``, it opens a new one for
     each request, which is slower.
+
+    With ``write_keys=True``, each write has a random key, and the client sends it again after a
+    lost answer. The server saves it one time.
+
+    After Ctrl+C during a write that was already sent, nobody knows if the server saved it. The
+    ``KeyboardInterrupt`` then has the note ``write: unknown_outcome``.
     """
 
     # Without its fields, it is closed.
@@ -158,6 +164,7 @@ class Client:
         max_connections: int = 10,
         max_values: int = 2_000_000,
         reuse_connections: bool = True,
+        write_keys: bool = False,
     ) -> None:
         found = read_access(url, token)
         # An error keeps the variables of this function, and a wrong address can have a password.
@@ -173,12 +180,14 @@ class Client:
             max_connections,
             max_values,
             reuse_connections,
+            write_keys,
         )
         if ca is not None and not endpoint.is_tls:
             raise ConfigError("invalid_ca", detail="ca is only for https")
         self._tls = tls_context(ca) if endpoint.is_tls else None
         # The object gets its fields after all checks.
         self._secret, self._endpoint, self._limits = secret, endpoint, limits
+        self._support = _keys.Support()
         self._lock = threading.Lock()
         self._places = threading.BoundedSemaphore(max_connections)
         self._idle: list[_Connection] = []
@@ -242,9 +251,9 @@ class Client:
     ) -> WriteResult:
         """Saves all changes in one transaction, or none.
 
-        The client never sends a write again by itself. After :class:`UnknownOutcomeError`, the
-        changes can be saved or not. To find out, give each write its own ``reason`` and look for
-        it with :meth:`history`, when the database keeps one.
+        Without ``write_keys``, the client sends it one time. After :class:`UnknownOutcomeError`,
+        the changes can be saved or not. To find out, give each write its own ``reason`` and look
+        for it with :meth:`history`, when the database keeps one.
         """
         return self._run(_requests.write(changes, reason), timeout)
 
@@ -271,7 +280,8 @@ class Client:
         ``client.edit("bills", 7, ["status"], lambda bill: {"status": "paid"})``.
         """
         time_limit = self._limits.timeout if timeout is None else timeout
-        edit = _edit.Edit(collection, id, fields, change, reason, time_limit)
+        has_keys = self._limits.write_keys
+        edit = _edit.Edit(collection, id, fields, change, reason, time_limit, has_keys)
         failure: BaseException | None = None
         request = None
         while failure is None:
@@ -394,30 +404,42 @@ class Client:
         timeout: float | None,
         start: Callable[[], Callable[[bytes], object]] | None = None,
     ) -> T:
-        call = _call.Call(request, timeout, self._limits)
+        call = _keys.call_for(request, timeout, self._limits, self._support)
+        answer: Answer | None = None
         failure: BaseException | None = None
         while failure is None:
-            answer = call.answer(start() if start else None)
-            error = self._attempt(call, answer)
-            if error is not None and not isinstance(error, Exception):
+            try:
+                error = self._look(call)
+                if error is None:
+                    answer = call.answer(start() if start else None)
+                    error = self._attempt(call, answer)
+                    # The error of the system is not active any more here. Thus it does not become
+                    # the context of the new one, where its variables could show the token.
+                    if error is None or isinstance(error, Exception):
+                        wait = call.finish(answer) if error is None else call.failed(error)
+                        if not isinstance(wait, _call.Wait):
+                            return wait
+                        time.sleep(wait.seconds)
+                        continue
                 failure = error
-                continue
-            # The error of the system is not active any more here. Thus it does not become the
-            # context of the new one, where its variables could show the token.
-            try:
-                wait = call.finish(answer) if error is None else call.failed(error)
-            except LobsterError as refused:
-                failure = refused.with_traceback(None)
-                continue
-            if not isinstance(wait, _call.Wait):
-                return wait
-            try:
-                time.sleep(wait.seconds)
             except BaseException as stop:
+                # Also Ctrl+C, which can come at any place.
                 failure = stop.with_traceback(None)
+        call.add_note(failure)
         # An error keeps the variables of its functions, so these must not have the data.
         del request, call, answer, error
         raise failure
+
+    def _look(self, call: _call.Call[Any]) -> BaseException | None:
+        """Asks the server about keys when the next attempt needs it. Returns the error."""
+        try:
+            request = call.look()
+            if request is not None:
+                # Without any time, this request ends at once with the usual error.
+                call.looked(self._run(request, max(call.left(), 0.001)))
+        except BaseException as stop:
+            return call.not_looked(stop)
+        return None
 
     def _attempt(self, call: _call.Call[Any], answer: Answer) -> BaseException | None:
         """Returns the error. Also Ctrl+C, so that its traceback does not have the request."""
@@ -427,8 +449,10 @@ class Client:
         connection = None
         try:
             connection = self._take(call)
-            request, secret = call.request, self._secret if call.request.has_token else None
+            request = call.request
+            secret = call.secret(self._secret if request.has_token else None)
             head = request.head(self._endpoint.authority, answer.check)
+            call.before_send()
             call.was_sent = True
             connection.exchange(head, secret, request.body or b"", answer, call.end)
             self._give_back(connection, call.accept(answer))

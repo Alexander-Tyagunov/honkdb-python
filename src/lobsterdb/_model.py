@@ -248,6 +248,9 @@ class WriteResult:
     """``False`` when some values are not in ``defaults``: there are too many, or the server repeats
     an earlier answer."""
     triggers: list[dict[str, Any]] = field(repr=False)
+    replayed: bool
+    """``True`` when an earlier try of this call had already saved the changes. The server then
+    repeats its answer, without the values in ``defaults`` and ``triggers``."""
 
 
 @dataclass(frozen=True, slots=True)

@@ -8,12 +8,11 @@ import inspect
 import json
 import random
 import re
-import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from . import _decode, _requests
+from . import _decode, _keys, _requests
 from ._http import Answer
 from ._model import (
     ConfigError,
@@ -124,8 +123,10 @@ class Edit:
         change: Change,
         reason: str | None,
         timeout: float,
+        has_keys: bool,
     ) -> None:
-        self._end = time.monotonic() + check_time(timeout)
+        self._time_limit, self._start = check_time(timeout), _keys.now()
+        self._has_keys = has_keys
         # Copies, because an object of the caller could give another value the second time.
         collection = _requests.exact(collection)
         names: tuple[str, ...] = ()
@@ -147,7 +148,11 @@ class Edit:
         self._runs = 0
 
     def left(self) -> float:
-        left = self._end - time.monotonic()
+        here = _keys.now()
+        left = self._time_limit - (here.steady - self._start.steady)
+        if self._has_keys:
+            # A computer that slept must not send an old write.
+            left = min(left, self._time_limit - (here.wall - self._start.wall))
         if left <= 0:
             raise _too_late()
         return left

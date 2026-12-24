@@ -60,6 +60,8 @@ class Request(Generic[T]):
     changes_data: bool = False
     has_token: bool = True
     can_retry: bool = True
+    # The server can know the write again by a key.
+    takes_key: bool = False
     # A look at the server. It must show a stopped or a busy server at once.
     is_look: bool = False
     is_file: bool = False
@@ -186,6 +188,7 @@ def write(
         _json_body(operation, body),
         changes_data=True,
         can_retry=False,
+        takes_key=True,
     )
 
 
@@ -290,6 +293,11 @@ def download_file(collection: str, id: int, field: str) -> Request[Download]:
         is_file=True,
         max_answer=MAX_FILE,
     )
+
+
+def key_time(operation: str) -> Request[int | None]:
+    """Asks for how many seconds the server knows a key. It is a part of a write."""
+    return Request(operation, "GET", "/v1/info", _decode.key_time)
 
 
 def describe() -> Request[str]:

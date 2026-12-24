@@ -143,6 +143,7 @@ class Limits:
     max_connections: int
     max_values: int
     reuse_connections: bool
+    write_keys: bool
 
     def __post_init__(self) -> None:
         for name in ("timeout", "file_timeout", "connect_timeout"):
@@ -156,6 +157,8 @@ class Limits:
             raise ConfigError(detail="max_values must be a whole number from 1000 to 20000000")
         if type(self.reuse_connections) is not bool:
             raise ConfigError(detail="reuse_connections must be True or False")
+        if type(self.write_keys) is not bool:
+            raise ConfigError(detail="write_keys must be True or False")
 
 
 def check_time(seconds: float, name: str = "timeout") -> float:

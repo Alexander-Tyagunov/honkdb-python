@@ -19,6 +19,7 @@ from ._model import (
     BusyError,
     ConfigError,
     ConnectionFailed,
+    Hidden,
     LobsterError,
     ProtocolError,
     RecordChangedError,
@@ -95,7 +96,8 @@ class Call(Generic[T]):
     def __init__(self, request: Request[T], timeout: float | None, limits: Limits) -> None:
         self.request = request
         usual = limits.file_timeout if request.is_file else limits.timeout
-        self.end = time.monotonic() + (usual if timeout is None else check_time(timeout))
+        self.time_limit = usual if timeout is None else check_time(timeout)
+        self.end = time.monotonic() + self.time_limit
         self.was_sent = False
         # After an answer to another request, the next attempt opens a connection of its own.
         self.needs_new = False
@@ -111,12 +113,37 @@ class Call(Generic[T]):
         """Did a write go out, so that only an answer can say if it is saved?"""
         return self.request.changes_data and self.was_sent
 
+    def add_note(self, stop: BaseException) -> None:
+        """Says in Ctrl+C or a cancellation that a write is perhaps saved."""
+        if self.is_unknown and not isinstance(stop, Exception):
+            stop.add_note(f"{self.request.operation}: {UnknownOutcomeError.default_code}")
+
     def left(self) -> float:
         return self.end - time.monotonic()
 
+    def look(self) -> Request[int | None] | None:
+        """Returns a request that must go out before the next attempt, or ``None``."""
+        return None
+
+    def looked(self, seconds: int | None) -> None:
+        """Takes the answer to this request."""
+
+    def not_looked(self, stop: BaseException) -> BaseException | None:
+        """Takes the error of this request. Returns the error for the caller, or ``None``."""
+        return stop
+
+    def secret(self, token: Hidden | None) -> Hidden | None:
+        """Returns the lines of the head that no error and no variable shows."""
+        return token
+
+    def before_send(self) -> None:
+        """Comes directly before the first byte goes out. An error stops the attempt."""
+
     def answer(self, sink: Callable[[bytes], object] | None = None) -> Answer:
         # A new value for each attempt. Thus a late answer to the last one does not fit either.
-        check = secrets.token_hex(16)
+        return self._answer(secrets.token_hex(16), sink)
+
+    def _answer(self, check: str, sink: Callable[[bytes], object] | None) -> Answer:
         return Answer(self.request.max_answer, self._max_values, check, sink)
 
     def accept(self, answer: Answer) -> bool:
@@ -139,13 +166,13 @@ class Call(Generic[T]):
             return self._value
         error = _refusal(self.request, answer)
         if self.request.changes_data and not _says_not_saved(answer):
-            raise self._unknown(error)
+            raise self.unknown(error)
         if answer.status not in (429, 503) or self.request.is_look:
             raise error
         return self._wait(error, answer.headers.get(b"retry-after"))
 
-    def failed(self, source: Exception) -> Wait:
-        """Returns the time until the next attempt, or raises an error."""
+    def known(self, source: Exception) -> LobsterError:
+        """Returns the error as one of this package, with the name of the operation."""
         if isinstance(source, LobsterError):
             error = source
         elif not isinstance(source, OSError):
@@ -157,8 +184,13 @@ class Call(Generic[T]):
             # The text of the system can have an address, so only the name of the error stays.
             error = kind(detail=type(source).__name__)
         error.operation = self.request.operation
+        return error
+
+    def failed(self, source: Exception) -> Wait:
+        """Returns the time until the next attempt, or raises an error."""
+        error = self.known(source)
         if self.is_unknown:
-            raise self._unknown(error)
+            raise self.unknown(error)
         if error.code == CHECK_FAILED and not self.needs_new:
             self.needs_new = True
             return self._wait(error, None)
@@ -172,7 +204,7 @@ class Call(Generic[T]):
             self.needs_new = True
         return self._wait(error, None)
 
-    def _unknown(self, error: LobsterError) -> UnknownOutcomeError:
+    def unknown(self, error: LobsterError) -> UnknownOutcomeError:
         return UnknownOutcomeError(
             operation=self.request.operation,
             status=error.status,

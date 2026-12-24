@@ -11,7 +11,7 @@ from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from types import TracebackType
 from typing import Any, NoReturn, Self, TypeVar
 
-from . import _call, _decode, _edit, _requests
+from . import _call, _decode, _edit, _keys, _requests
 from ._http import Answer
 from ._model import (
     BackupResult,
@@ -24,7 +24,6 @@ from ._model import (
     LobsterError,
     RecordChangedError,
     Result,
-    UnknownOutcomeError,
     WriteResult,
 )
 from ._settings import Limits, read_access, tls_context
@@ -150,6 +149,7 @@ class AsyncClient:
         max_connections: int = 10,
         max_values: int = 2_000_000,
         reuse_connections: bool = True,
+        write_keys: bool = False,
     ) -> None:
         found = read_access(url, token)
         # An error keeps the variables of this function, and a wrong address can have a password.
@@ -165,12 +165,14 @@ class AsyncClient:
             max_connections,
             max_values,
             reuse_connections,
+            write_keys,
         )
         if ca is not None and not endpoint.is_tls:
             raise ConfigError("invalid_ca", detail="ca is only for https")
         self._tls = tls_context(ca) if endpoint.is_tls else None
         # The object gets its fields after all checks.
         self._secret, self._endpoint, self._limits = secret, endpoint, limits
+        self._support = _keys.Support()
         self._places = asyncio.Semaphore(max_connections)
         self._idle: list[_Connection] = []
         self._owner: tuple[int, asyncio.AbstractEventLoop] | None = None
@@ -243,7 +245,8 @@ class AsyncClient:
         ``change`` is a usual function and not an async one.
         """
         time_limit = self._limits.timeout if timeout is None else timeout
-        edit = _edit.Edit(collection, id, fields, change, reason, time_limit)
+        has_keys = self._limits.write_keys
+        edit = _edit.Edit(collection, id, fields, change, reason, time_limit, has_keys)
         failure: BaseException | None = None
         request = None
         while failure is None:
@@ -361,9 +364,14 @@ class AsyncClient:
         timeout: float | None,
         start: Callable[[], Callable[[bytes], object]] | None = None,
     ) -> T:
-        call = _call.Call(request, timeout, self._limits)
+        call = _keys.call_for(request, timeout, self._limits, self._support)
+        answer: Answer | None = None
         failure: BaseException | None = None
         while failure is None:
+            error = await self._look(call)
+            if error is not None:
+                failure = error
+                continue
             answer = call.answer(start() if start else None)
             error = await self._attempt(call, answer)
             if error is not None and not isinstance(error, Exception):
@@ -382,9 +390,21 @@ class AsyncClient:
                 await asyncio.sleep(wait.seconds)
             except BaseException as stop:
                 failure = stop.with_traceback(None)
+        call.add_note(failure)
         # An error keeps the variables of its functions, so these must not have the data.
         del request, call, answer, error
         raise failure
+
+    async def _look(self, call: _call.Call[Any]) -> BaseException | None:
+        """Asks the server about keys when the next attempt needs it. Returns the error."""
+        try:
+            request = call.look()
+            if request is not None:
+                # Without any time, this request ends at once with the usual error.
+                call.looked(await self._run(request, max(call.left(), 0.001)))
+        except BaseException as stop:
+            return call.not_looked(stop)
+        return None
 
     async def _attempt(self, call: _call.Call[Any], answer: Answer) -> BaseException | None:
         """Returns the error. Also a cancellation, so that its traceback has not the request."""
@@ -397,8 +417,9 @@ class AsyncClient:
                     await asyncio.sleep(0)
                     connection = await self._take(call)
                     request = call.request
-                    secret = self._secret if request.has_token else None
+                    secret = call.secret(self._secret if request.has_token else None)
                     head = request.head(self._endpoint.authority, answer.check)
+                    call.before_send()
                     call.was_sent = True
                     await connection.exchange(head, secret, request.body or b"", answer)
                     is_good = call.accept(answer) and connection.has_sent_all(answer)
@@ -412,8 +433,6 @@ class AsyncClient:
                             connection.close()
             return None
         except asyncio.CancelledError as error:
-            if call.is_unknown:
-                error.add_note(f"{call.request.operation}: {UnknownOutcomeError.default_code}")
             return error.with_traceback(None)
         except ssl.SSLCertVerificationError as error:
             return certificate_refused(error)

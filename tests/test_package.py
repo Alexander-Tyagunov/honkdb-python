@@ -18,6 +18,7 @@ FILES = [
     "_decode.py",
     "_edit.py",
     "_http.py",
+    "_keys.py",
     "_model.py",
     "_requests.py",
     "_settings.py",
