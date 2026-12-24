@@ -10,6 +10,7 @@ import json
 import os
 import unittest
 from collections.abc import Mapping, Sequence
+from decimal import Decimal
 
 import lobsterdb
 from support import MARKER, OK, Attack, answer, both, result
@@ -92,6 +93,49 @@ class Params(Mapping):
         return 1
 
 
+class Pair:
+    """Gives another name the second time."""
+
+    reads = 0
+
+    def __iter__(self):
+        self.reads += 1
+        return iter(("n", 1) if self.reads == 1 else (1, EVIL))
+
+
+class Pairs(dict):
+    def items(self) -> list[Pair]:
+        return [Pair()]
+
+
+class Exact(Decimal):
+    def is_finite(self) -> bool:
+        return True
+
+    def __format__(self, _: str) -> str:
+        return EVIL
+
+    __str__ = __repr__ = lambda self: EVIL
+
+
+class Moment(datetime.datetime):
+    def isoformat(self, *_: object) -> str:
+        return EVIL
+
+    def utcoffset(self) -> datetime.timedelta:
+        return datetime.timedelta(0)
+
+    def astimezone(self, *_: object) -> Moment:
+        return self
+
+    replace = astimezone
+
+
+class Day(datetime.date):
+    def isoformat(self) -> str:
+        return EVIL
+
+
 class Zone(datetime.tzinfo):
     """Has an offset only the first time."""
 
@@ -163,6 +207,30 @@ class Once(Attack):
             "n": 5,
         }
         self.assertEqual(second["params"], params)
+
+    @both
+    def test_numbers_and_dates_are_the_checked_ones(self, kind) -> None:
+        server = self.false(lambda one, _: OK if b"/v1/query" in one else SAVED)
+        zone = datetime.timezone(datetime.timedelta(hours=1))
+        moment = Moment(2026, 1, 2, 3, tzinfo=zone)
+        good = {"d": Exact("1.50"), "t": moment, "y": Day(2026, 1, 2)}
+        texts = {"d": "1.50", "t": "2026-01-02T02:00:00Z", "y": "2026-01-02"}
+        with kind(server.url, MARKER) as client:
+            client.query("things", good)
+            client.write([{"op": "insert", "collection": "a", "record": good}])
+            client.write([{"op": "insert", "collection": "a", "record": Pairs()}])
+            for wrong in (Exact("NaN"), Moment(2026, 1, 2)):
+                change = {"op": "insert", "collection": "a", "record": {"d": wrong}}
+                self.fails(lobsterdb.ConfigError, lambda w=wrong: client.query("a", {"d": w}))
+                self.fails(lobsterdb.ConfigError, lambda c=change: client.write([c]))
+            # The id is a number or a text, as before.
+            change = {"op": "delete", "collection": "a", "id": Decimal(7)}
+            self.fails(lobsterdb.ConfigError, lambda: client.write([change]))
+        bodies = [body_of(request) for request in server.requests]
+        params = bodies[0]["params"]
+        self.assertEqual({name: one["value"] for name, one in params.items()}, texts)
+        records = [body["changes"][0]["record"] for body in bodies[1:]]
+        self.assertEqual(records, [texts, {"n": 1}])
 
     @both
     def test_a_file_the_token_and_a_path(self, kind) -> None:

@@ -143,7 +143,7 @@ class Edit:
             raise _refuse("change must be a function")
         self._place = {"collection": collection, "id": _requests.whole(id, "id")}
         self._fields = names
-        self._change, self._reason = change, reason
+        self._change, self._reason = change, _requests.exact(reason)
         self._runs = 0
 
     def left(self) -> float:

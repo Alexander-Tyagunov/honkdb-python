@@ -100,14 +100,13 @@ def query(
 
 
 def _params(params: Mapping[str, Any]) -> dict[str, Any]:
-    pairs = list(params.items()) if isinstance(params, Mapping) else [(None, None)]
+    pairs = _pairs(params) if isinstance(params, Mapping) else [(None, None)]
     if not all(isinstance(name, str) and _NAME.fullmatch(name) for name, _ in pairs):
         raise ConfigError(
             operation="query", detail="params must be a dictionary with the names, without the $"
         )
     body: dict[str, Any] = {}
     for name, value in pairs:
-        name = exact(name)
         is_list = isinstance(value, list | tuple | set | frozenset)
         found = [_param(one) for one in (value if is_list else [value])]
         if None in found:
@@ -126,8 +125,14 @@ def _params(params: Mapping[str, Any]) -> dict[str, Any]:
 def _param(value: object) -> tuple[object] | None:
     """Returns the JSON form of one value in a tuple, or ``None``."""
     kind = None
+    is_param = isinstance(value, Param)
     if isinstance(value, Param):
-        kind, value = exact(value.type), exact(value.value)
+        kind, value = exact(value.type), value.value
+    try:
+        value = exact(value)
+    except TypeError:
+        return None
+    if is_param:
         if not isinstance(kind, str) or not PARAM_TYPE.fullmatch(kind):
             raise ConfigError(
                 operation="query",
@@ -145,7 +150,7 @@ def _param(value: object) -> tuple[object] | None:
             if kind.startswith("link ") and value is not None and not _is_id(value):
                 return None
     elif value is None or isinstance(value, str | bool | int):
-        return (exact(value),)
+        return (value,)
     elif isinstance(value, float):
         kind = "float"
     elif isinstance(value, Decimal):
@@ -157,7 +162,7 @@ def _param(value: object) -> tuple[object] | None:
     else:
         return None
     try:
-        plain = exact(value) if isinstance(value, str | int | float | None) else _plain(value)
+        plain = value if isinstance(value, str | int | float | None) else _plain(value)
     except (TypeError, OverflowError):
         return None
     if isinstance(plain, float) and not math.isfinite(plain):
@@ -174,7 +179,7 @@ def write(
         "POST",
         "/v1/write",
         _decode.write,
-        _dumped(operation, body),
+        _json_body(operation, body),
         changes_data=True,
         can_retry=False,
     )
@@ -187,7 +192,7 @@ def dry_run(changes: Sequence[Mapping[str, Any]]) -> Request[DryRunResult]:
         "POST",
         "/v1/write",
         _decode.dry_run,
-        _dumped("dry_run", body),
+        _json_body("dry_run", body),
         # It saves nothing, but it goes to the address for writes. Only a read is sent again.
         can_retry=False,
     )
@@ -306,9 +311,10 @@ def whole(value: object, name: str, least: int = 1) -> int:
 
 
 def exact(value: T) -> T:
-    """Returns a text or a number of a class of the caller as one of Python itself.
+    """Returns a value as one of the exact type of Python, when its class is made from this type.
 
-    Such a class can give another text each time, so that not the checked one goes to the server.
+    Such a class can give another value each time. The checks and the request use this copy, so the
+    server gets the checked value.
     """
     found: object = value
     if isinstance(value, str):
@@ -317,7 +323,19 @@ def exact(value: T) -> T:
         found = int.__int__(value)
     elif isinstance(value, float):
         found = float.__float__(value)
+    elif isinstance(value, Decimal):
+        found = Decimal(value)
+    elif isinstance(value, datetime.datetime):
+        # This asks the time zone one time. The copy has the offset and not the zone.
+        found = datetime.datetime.fromisoformat(datetime.datetime.isoformat(value))
+    elif isinstance(value, datetime.date):
+        found = datetime.date.fromisoformat(datetime.date.isoformat(value))
     return cast(T, found)
+
+
+def _pairs(value: Mapping[Any, Any]) -> list[tuple[Any, Any]]:
+    """Reads a dictionary one time."""
+    return [(exact(name), part) for name, part in value.items()]
 
 
 def _is_id(value: object) -> bool:
@@ -341,18 +359,16 @@ def _changes(
 ) -> dict[str, Any]:
     if isinstance(changes, Mapping | str | bytes) or not isinstance(changes, Sequence):
         raise ConfigError(operation=operation, detail="changes must be a list of dictionaries")
-    # The check and the request use this copy. An object of the caller could give another value the
-    # second time.
-    plain = _copy(operation, list(changes))
-    if any(map(_has_wrong_id, plain)):
+    copy = _copy(operation, list(changes))
+    if any(_has_wrong_id(change) for change in copy):
         raise ConfigError(
             operation=operation,
             detail="an id must be a whole number from 0 to 2^63-1, as a number or as a text "
             "without a sign and without zeros before it",
         )
-    body: dict[str, Any] = {"changes": plain}
+    body: dict[str, Any] = {"changes": copy}
     if reason is not None:
-        [body["reason"]] = _copy(operation, [reason])
+        body["reason"] = reason
     return body
 
 
@@ -387,27 +403,36 @@ def _plain(value: object) -> object:
         if value.is_finite():
             return format(value, "f")
     elif isinstance(value, datetime.datetime):
-        offset = value.utcoffset()
-        if offset is not None:
-            return (value.replace(tzinfo=None) - offset).isoformat() + "Z"
+        if value.utcoffset() is not None:
+            return value.astimezone(datetime.UTC).replace(tzinfo=None).isoformat() + "Z"
     elif isinstance(value, datetime.date):
         return value.isoformat()
     raise TypeError
 
 
 def _copied(value: object) -> object:
-    """Returns a copy with only the types of JSON. It reads each part of the value one time."""
-    if value is None or isinstance(value, str | int | float):
-        return exact(value)
+    """Returns a copy with only exact types of Python. It reads each part of the value one time."""
     if isinstance(value, list | tuple):
         return [_copied(part) for part in value]
     if isinstance(value, dict):
-        pairs = list(value.items())
+        pairs = _pairs(value)
         # ``json`` would write 1 and "1" as the same name.
         if not all(isinstance(name, str) for name, _ in pairs):
             raise TypeError
-        return {exact(name): _copied(part) for name, part in pairs}
-    return _plain(value)
+        return {name: _copied(part) for name, part in pairs}
+    return exact(value)
+
+
+def _copy(operation: str, value: T) -> T:
+    found = None
+    try:
+        found = (cast(T, _copied(value)),)
+    except (TypeError, ValueError, RecursionError):
+        # These errors can show the value, so they go away here.
+        pass
+    if found is None:
+        raise _no_form(operation)
+    return found[0]
 
 
 def _no_form(operation: str) -> ConfigError:
@@ -418,30 +443,15 @@ def _no_form(operation: str) -> ConfigError:
     )
 
 
-def _copy(operation: str, value: list[Any]) -> list[Any]:
-    found = None
-    try:
-        found = cast(list[Any], _copied(value))
-    except (TypeError, ValueError, OverflowError, RecursionError):
-        # These errors can show the value, so they go away here.
-        pass
-    if found is None:
-        raise _no_form(operation)
-    return found
-
-
 def _json_body(operation: str, body: Mapping[str, Any]) -> bytes:
-    [plain] = _copy(operation, [body])
-    return _dumped(operation, plain)
-
-
-def _dumped(operation: str, plain: Mapping[str, Any]) -> bytes:
-    """Writes a value that :func:`_copy` made."""
     data = None
+    copy = _copy(operation, body)
     try:
-        text = json.dumps(plain, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+        text = json.dumps(
+            copy, ensure_ascii=False, allow_nan=False, separators=(",", ":"), default=_plain
+        )
         data = text.encode("utf-8")
-    except (TypeError, ValueError, RecursionError):
+    except (TypeError, ValueError, OverflowError, RecursionError):
         # These errors can show the value, so they go away here.
         pass
     if data is None:
