@@ -1,0 +1,432 @@
+"""Makes values from the bytes of an answer. It believes nothing that the server sends."""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+import math
+import re
+from collections.abc import Callable
+from decimal import Decimal
+from typing import Any, TypeVar
+
+from ._http import Answer
+from ._model import (
+    BackupResult,
+    Download,
+    DryRunResult,
+    HistoryPage,
+    ProtocolError,
+    Result,
+    ServerMessage,
+    Stats,
+    WriteResult,
+)
+
+T = TypeVar("T")
+Types = dict[str, dict[str, str]]
+Place = tuple[str | int, ...]
+# Gets a whole answer and a place in it. Is there a value that is as the user wrote it?
+IsFree = Callable[[Any, Place], bool]
+
+_INT = re.compile(r"-?[0-9]{1,19}", re.ASCII)
+_ID = re.compile(r"0|[1-9][0-9]{0,18}", re.ASCII)
+_DECIMAL = re.compile(r"-?[0-9]{1,40}(?:\.[0-9]{1,40})?", re.ASCII)
+_CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
+_STATES = ("before", "after", "record")
+MAX_DEPTH = 128
+_NOT_STRUCTURE = bytes(byte for byte in range(256) if byte not in b'"[]{}')
+_NOT_COMMA = bytes(byte for byte in range(256) if byte not in b'",')
+
+
+def _without_texts(data: bytes, unused: bytes) -> bytes:
+    """Removes the texts and the ``unused`` bytes. ``data`` has no escapes any more."""
+    # Most texts are two quotes now. The others have a needed byte between their quotes.
+    data = data.translate(None, unused).replace(b'""', b"")
+    return re.sub(rb'"[^"]*"', b"", data) if b'"' in data else data
+
+
+def problem_of(data: bytes, max_values: int) -> str | None:
+    """Looks at JSON before the parser does. Returns the code of an error, or ``None``.
+
+    Very small values need far more memory than their text, so their number has a limit. Each list
+    and object counts as four values. The function is fast for each kind of bytes, because no time
+    limit can stop it.
+    """
+    if b"\\" in data:
+        data = data.replace(b"\\\\", b"").replace(b'\\"', b"")
+    # The first count also has the commas in texts, so it can only be too high.
+    if data.count(b",") >= max_values:
+        if _without_texts(data, _NOT_COMMA).count(b",") >= max_values:
+            return "too_many_values"
+    data = _without_texts(data, _NOT_STRUCTURE)
+    if data.count(b"[") + data.count(b"{") > max(max_values // 4, 1):
+        return "too_many_values"
+    for _ in range(MAX_DEPTH):
+        if not data:
+            return None
+        # Each round removes at least the innermost level.
+        data = data.replace(b"[]", b"").replace(b"{}", b"")
+    return "invalid_answer" if data else None
+
+
+def _refuse(_: str) -> Any:
+    raise ValueError
+
+
+class _Repeated(dict[str, Any]):
+    """An object that had the same name two times. The parser keeps only the last value."""
+
+
+def _has_repeat(value: Any, place: Place, is_free: Callable[[Place], bool]) -> bool:
+    if is_free(place):
+        return False
+    if isinstance(value, dict):
+        return type(value) is _Repeated or any(
+            _has_repeat(part, (*place, name), is_free) for name, part in value.items()
+        )
+    return type(value) is list and any(
+        _has_repeat(part, (*place, at), is_free) for at, part in enumerate(value)
+    )
+
+
+def _nothing(_value: Any, _place: Place) -> bool:
+    return False
+
+
+def read_json(data: bytes, max_values: int, is_free: IsFree = _nothing) -> Any:
+    """Reads JSON. A number with a fraction becomes a ``Decimal``, which has all its digits.
+
+    A name can be in an object only once, except where ``is_free(value, place)`` is true.
+    """
+    is_repeated = False
+
+    def new_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        nonlocal is_repeated
+        value = dict(pairs)
+        if len(value) == len(pairs):
+            return value
+        is_repeated = True
+        return _Repeated(value)
+
+    problem = problem_of(data, max_values)
+    if problem is None:
+        try:
+            value = json.loads(
+                data.decode("utf-8"),
+                parse_float=Decimal,
+                parse_constant=_refuse,
+                object_pairs_hook=new_object,
+            )
+        except (ValueError, ArithmeticError, RecursionError):
+            problem = "invalid_answer"
+    if problem is None:
+        if is_repeated and _has_repeat(value, (), lambda place: is_free(value, place)):
+            raise ProtocolError("repeated_name", detail="an object has the same name two times")
+        return value
+    if problem == "too_many_values":
+        raise ProtocolError(
+            problem,
+            detail=f"the answer has more than {max_values} values. Use a smaller max_rows, select "
+            "fewer columns, or give the client a larger max_values",
+        )
+    raise ProtocolError(detail="the answer is not valid JSON")
+
+
+def _object(answer: Answer, is_free: IsFree = _nothing) -> dict[str, Any]:
+    """Reads the object of an answer. ``is_free`` finds the values of the user."""
+    kind = answer.headers.get(b"content-type", b"").split(b";")[0].strip().lower()
+    is_json = kind == b"application/json"
+    value = read_json(answer.body, answer.max_values, is_free) if is_json else None
+    if type(value) is not dict:
+        raise ProtocolError(detail="the answer is not a JSON object")
+    return value
+
+
+def _get(source: dict[str, Any], name: str, kind: type[T], default: T | None = None) -> T:
+    value = source.get(name, default)
+    if type(value) is not kind:
+        raise ProtocolError(detail=f"the answer has no valid '{name}'")
+    return value
+
+
+def _list_of(source: dict[str, Any], name: str, kind: type[T], default: Any = None) -> list[T]:
+    values = _get(source, name, list, default)
+    if any(type(value) is not kind for value in values):
+        raise ProtocolError(detail=f"the answer has no valid '{name}'")
+    return values
+
+
+# A value of the type json is as the user wrote it, so a name can be there two times. The two
+# functions get a place in an answer, and tell if this value has that type.
+
+
+def _is_json_in_row(body: Any, place: Place) -> bool:
+    if len(place) != 3 or place[0] != "rows":
+        return False
+    types, column = body.get("types"), place[2]
+    is_known = type(types) is list and type(column) is int and column < len(types)
+    return is_known and types[column] == "json"
+
+
+def _is_json_in_record(body: Any, place: Place, collection: str | None = None) -> bool:
+    if len(place) != 4 or place[0] not in ("defaults", "records", "states", "changes"):
+        return False
+    entry, types = body[place[0]][place[1]], body.get("types")
+    if place[2] not in _STATES or not isinstance(entry, dict) or not isinstance(types, dict):
+        return False
+    name = entry.get("collection", collection)
+    fields = types.get(name) if type(name) is str else None
+    return isinstance(fields, dict) and fields.get(place[3]) == "json"
+
+
+def result(answer: Answer) -> Result:
+    body = _object(answer, _is_json_in_row)
+    columns, types = _list_of(body, "columns", str), _list_of(body, "types", str)
+    rows = _list_of(body, "rows", list)
+    if len(columns) != len(types) or any(len(row) != len(columns) for row in rows):
+        raise ProtocolError(detail="the rows do not fit the columns")
+    for at, kind in enumerate(types):
+        convert = _converter(kind)
+        if convert is not None:
+            _convert(rows, at, convert)
+    source = _get(body, "stats", dict)
+    stats = Stats(
+        rows=_get(source, "rows", int),
+        truncated=_get(source, "truncated", bool),
+        plan=_get(source, "plan", str) if "plan" in source else None,
+        scanned=_get(source, "scanned", int) if "scanned" in source else None,
+        elapsed_us=_get(source, "elapsed_us", int) if "elapsed_us" in source else None,
+    )
+    return Result(columns=tuple(columns), types=tuple(types), rows=rows, stats=stats)
+
+
+def _to_int(value: Any) -> int:
+    """Reads a whole number of 64 bits. In JSON it is a text, so no program loses a digit."""
+    number = int(value) if type(value) is str and _INT.fullmatch(value) else value
+    if type(number) is not int or not -(1 << 63) <= number < 1 << 63:
+        raise ValueError
+    return number
+
+
+def _to_link(value: Any) -> int:
+    """Reads an id as a query gives it. It can be the 0 that the caller sent as a parameter."""
+    if type(value) is not str or _ID.fullmatch(value) is None:
+        raise ValueError
+    return _to_int(value)
+
+
+def _to_id(value: Any) -> int:
+    """Reads the id of a record. 0 is never one."""
+    if (number := _to_link(value)) == 0:
+        raise ValueError
+    return number
+
+
+def _to_decimal(value: Any) -> Decimal:
+    # LobsterDB sends a text. A JSON number could have an exponent such as 1e999999999, which needs
+    # far more memory than its text when somebody writes it out.
+    if type(value) is not str or _DECIMAL.fullmatch(value) is None:
+        raise ValueError
+    return Decimal(value)
+
+
+def _to_float(value: Any) -> float:
+    if type(value) not in (int, Decimal) or not math.isfinite(number := float(value)):
+        raise ValueError
+    return number
+
+
+def _converter(kind: str) -> Callable[[Any], Any] | None:
+    if kind == "int":
+        return _to_int
+    if kind.startswith("link "):
+        return _to_link
+    if kind == "decimal" or kind.startswith("money "):
+        return _to_decimal
+    return {"float": _to_float, "json": _with_floats}.get(kind)
+
+
+def _convert(rows: list[list[Any]], at: int, convert: Callable[[Any], Any]) -> None:
+    is_wrong = False
+    try:
+        for row in rows:
+            if row[at] is not None:
+                row[at] = convert(row[at])
+    except (ValueError, ArithmeticError):
+        is_wrong = True
+    if is_wrong:
+        raise ProtocolError(detail="a value does not fit its type")
+
+
+def _with_floats(value: Any) -> Any:
+    """Gives a value of the type json the usual Python numbers."""
+    if type(value) is Decimal:
+        return float(value)
+    if type(value) is list:
+        return [_with_floats(part) for part in value]
+    if isinstance(value, dict):
+        return {name: _with_floats(part) for name, part in value.items()}
+    return value
+
+
+def _types(body: dict[str, Any]) -> Types:
+    types = _get(body, "types", dict, {})
+    for fields in types.values():
+        if type(fields) is not dict or any(type(kind) is not str for kind in fields.values()):
+            raise ProtocolError(detail="the answer has no valid 'types'")
+    return types
+
+
+def _typed(entries: list[dict[str, Any]], types: Types, collection: str | None = None) -> None:
+    """Gives the values in the records their types. A value without a type stays as it is.
+
+    An entry of the history of one record does not repeat its ``collection``.
+    """
+    is_wrong = False
+    try:
+        for entry in entries:
+            if "id" in entry:
+                entry["id"] = _to_id(entry["id"])
+            name = entry.get("collection", collection)
+            fields = types.get(name, {}) if type(name) is str else {}
+            for state in _STATES:
+                # It is also None or "purged".
+                values = entry.get(state)
+                if type(values) is not dict:
+                    continue
+                for field, value in values.items():
+                    kind = fields.get(field, "")
+                    convert = _to_id if kind.startswith("link ") else _converter(kind)
+                    if convert is not None and value is not None:
+                        values[field] = convert(value)
+    except (ValueError, ArithmeticError):
+        is_wrong = True
+    if is_wrong:
+        raise ProtocolError(detail="a value does not fit its type")
+
+
+def _ids(body: dict[str, Any], is_replayed: bool) -> list[int | None]:
+    ids = _get(body, "inserted_ids", list)
+    try:
+        # Only a repeated answer has a 0, for a record whose id the server does not give any more.
+        return [None if is_replayed and value == "0" else _to_id(value) for value in ids]
+    except ValueError:
+        pass
+    raise ProtocolError(detail="the answer has no valid 'inserted_ids'")
+
+
+def write(answer: Answer) -> WriteResult:
+    body = _object(answer, _is_json_in_record)
+    if body.get("committed") is not True:
+        raise ProtocolError(detail="the answer does not say that the data is saved")
+    types, defaults = _types(body), _list_of(body, "defaults", dict, [])
+    _typed(defaults, types)
+    return WriteResult(
+        inserted_ids=_ids(body, answer.headers.get(b"lobster-replayed") == b"yes"),
+        change=_get(body, "change", int) if "change" in body else None,
+        types=types,
+        defaults=defaults,
+        defaults_complete=_get(body, "defaults_complete", bool, True),
+        triggers=_list_of(body, "triggers", dict, []),
+    )
+
+
+def dry_run(answer: Answer) -> DryRunResult:
+    body = _object(answer, _is_json_in_record)
+    if body.get("dry_run") is not True or body.get("committed") is not False:
+        raise ProtocolError(detail="the answer is not the one of a dry run")
+    types, records = _types(body), _list_of(body, "records", dict)
+    _typed(records, types)
+    return DryRunResult(
+        types=types,
+        records=records,
+        more=_get(body, "more", int),
+        triggers=_list_of(body, "triggers", dict, []),
+    )
+
+
+def history(answer: Answer, collection: str | None = None) -> HistoryPage:
+    body = _object(answer, lambda all_, place: _is_json_in_record(all_, place, collection))
+    name = "states" if "states" in body else "changes"
+    types, entries = _types(body), _list_of(body, name, dict)
+    _typed(entries, types, collection)
+    return HistoryPage(types=types, entries=entries, more=_get(body, "more", int))
+
+
+def upload(answer: Answer) -> int | None:
+    body = _object(answer)
+    if body.get("committed") is not True:
+        raise ProtocolError(detail="the answer does not say that the data is saved")
+    change = body.get("change")
+    return None if change is None else _get(body, "change", int)
+
+
+def download(answer: Answer) -> Download:
+    header = answer.headers.get(b"content-disposition", b"")
+    start = b"attachment; filename*=UTF-8''"
+    name = None
+    if header.startswith(start):
+        coded = header[len(start) :]
+        if re.fullmatch(rb"(?:[A-Za-z0-9._-]|%[0-9A-F]{2})+", coded):
+            raw = re.sub(rb"%(..)", lambda code: bytes([int(code[1], 16)]), coded)
+            name = raw.decode("utf-8", "replace")
+    if name is None:
+        raise ProtocolError(detail="the answer is not a file of LobsterDB")
+    return Download(name=name, size=answer.size, content=answer.body)
+
+
+def without_content(download: Download) -> Download:
+    """The bytes are in the file, so an empty content would be wrong."""
+    return dataclasses.replace(download, content=None)
+
+
+def next_page(page: HistoryPage, before: int | None) -> int:
+    """Returns ``before`` for the next page of the log."""
+    last = page.entries[-1].get("change")
+    if type(last) is not int or (before is not None and last >= before):
+        # Without this check, a wrong server could keep the loop running for ever.
+        raise ProtocolError(operation="history", detail="the changes are not in their order")
+    return last
+
+
+def text(answer: Answer) -> str:
+    return answer.body.decode("utf-8", "replace")
+
+
+def backup(answer: Answer) -> BackupResult:
+    body = _object(answer)
+    return BackupResult(file=_get(body, "file", str), records=_get(body, "records", int))
+
+
+def server_error(answer: Answer) -> tuple[str | None, ServerMessage | None]:
+    """Returns the code and the message, or two times ``None`` when another program answered.
+
+    An answer with a repeated name can say two things, so it is an error.
+    """
+    try:
+        error = _get(_object(answer), "error", dict)
+        message = _get(error, "message", str)
+    except ProtocolError as wrong:
+        if wrong.code == "repeated_name":
+            raise
+        return None, None
+    code, hint = error.get("code"), error.get("hint")
+    start, end, position = error.get("start"), error.get("end"), error.get("position")
+    has_place = type(start) is int and type(end) is int and 0 <= start <= end
+    return (
+        # The text of an error has the code, so it must not be a way for other text.
+        code if type(code) is str and _CODE.fullmatch(code) else None,
+        ServerMessage(
+            message,
+            hint if type(hint) is str else None,
+            position if type(position) is int else None,
+            start if has_place else None,
+            end if has_place else None,
+        ),
+    )
+
+
+def request_id(answer: Answer) -> str | None:
+    value = answer.headers.get(b"lobster-request-id", b"")
+    return value.decode("ascii") if re.fullmatch(rb"[0-9a-f]{32}", value) else None

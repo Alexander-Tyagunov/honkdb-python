@@ -1,0 +1,22 @@
+[build-system]
+# This has no hash, so build as requirements-build.txt says.
+requires = ["flit_core==4.2.0"]
+build-backend = "flit_core.buildapi"
+
+[project]
+name = "lobsterdb"
+version = "0.1.0"
+description = "Client for a LobsterDB server, with a sync and an async interface"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+dependencies = []
+classifiers = [
+    "Private :: Do Not Upload",
+    "Programming Language :: Python :: 3",
+    "Typing :: Typed",
+]
+
+[project.urls]
+Source = "https://github.com/Alexander-Tyagunov/lobsterdb-python"

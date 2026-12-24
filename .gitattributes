@@ -1,0 +1,2 @@
+# The copy of the conformance cases must have the same bytes on each system.
+conformance/* text eol=lf
