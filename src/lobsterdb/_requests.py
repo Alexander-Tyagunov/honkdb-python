@@ -227,7 +227,8 @@ def upload_file(
 ) -> Request[int | None]:
     if not isinstance(content, bytes | bytearray | memoryview):
         raise ConfigError(operation="upload_file", detail="the content must be bytes")
-    data = bytes(content)
+    # Not bytes(content): a class of the caller could then give an object with a wrong length.
+    data = bytes(memoryview(content))
     if len(data) > MAX_FILE:
         raise ConfigError("too_large", operation="upload_file", detail="a file can have 25 MiB")
     if media_type is None:
