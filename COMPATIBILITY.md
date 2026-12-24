@@ -5,11 +5,11 @@ The client is for version 1 of the HTTP API of LobsterDB. The tests use a server
 
 | Version | All tests with this code |
 | --- | --- |
-| Python 3.11 | not run yet |
-| Python 3.12 | not run yet |
-| Python 3.13 | not run yet |
-| Python 3.14 | not run yet |
-| Python 3.15 | not run yet |
+| Python 3.11.3 | pass |
+| Python 3.12.7 | pass |
+| Python 3.13.5 | pass |
+| Python 3.14.3 | pass |
+| Python 3.15.2 | pass |
 
 ## Not tested
 
