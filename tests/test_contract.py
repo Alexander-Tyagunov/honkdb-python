@@ -13,7 +13,7 @@ from pathlib import Path
 import lobsterdb
 import programs
 from lobsterdb import Param, _requests
-from support import MARKER, REQUEST_ID, WRITE, Attack, answer, both
+from support import MARKER, REQUEST_ID, WRITE, Attack, answer, both, result
 
 STATS = {"rows": 1, "truncated": False}
 
@@ -219,6 +219,35 @@ class Contract(Attack):
             )
             self.assertEqual(got.types, body["types"])
             self.assertIs(got.defaults_complete, False)
+
+    @both
+    def test_the_id_0_is_no_id(self, kind) -> None:
+        types = {"orders": {"n": "int", "customer": "link customers"}}
+        zeros = {"n": "0", "customer": "0"}
+        body = {"committed": True, "inserted_ids": ["7", "0", "9"], "types": types}
+        body["defaults"] = [
+            {"collection": "orders", "id": id, "record": dict(zeros)} for id in ("7", "0")
+        ]
+        kept = {"n": 0, "customer": 0}
+        with kind(self.false(answer(body)).url, MARKER) as client:
+            got = client.write(WRITE)
+        self.assertEqual(got.inserted_ids, [7, None, 9])
+        self.assertEqual([entry["id"] for entry in got.defaults], [7, None])
+        self.assertEqual([entry["record"] for entry in got.defaults], [kept, kept])
+
+        state = {"collection": "orders", "id": "0", "before": None, "after": zeros}
+        dry = {"committed": False, "dry_run": True, "more": 0, "records": [state], "types": types}
+        with kind(self.false(answer(dry)).url, MARKER) as client:
+            self.assertEqual(client.dry_run(WRITE).records, [state | {"id": None, "after": kept}])
+        page = {"states": [state], "more": 0, "types": types}
+        with kind(self.false(answer(page)).url, MARKER) as client:
+            entries = client.history(change=3).entries
+            self.assertEqual(entries, [state | {"id": None, "after": kept}])
+
+        # A column with the name id can have any whole number.
+        rows = answer(result([["0", "0"]], "int", "link customers"))
+        with kind(self.false(rows).url, MARKER) as client:
+            self.assertEqual(client.query("x").rows, [[0, 0]])
 
     @both
     def test_records_have_the_types_next_to_them(self, kind) -> None:

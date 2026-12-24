@@ -149,6 +149,11 @@ the new product has the id 501
 [server](https://github.com/Alexander-Tyagunov/LobsterDB/blob/main/docs/server.md#requests) describes the other
 operations, such as `undo` and `create_collection`.
 
+`inserted_ids` has one entry for each `insert`, in their order. **An entry can be `None`.** The server sends the id `0`,
+which no record has, when it gives no id, for example for a record that the token can no longer read. The client makes
+`None` of it, so the other entries keep their places. The `id` in a preview, in `defaults` and in the history follows
+the same rule. A field of the type `int` or `link` keeps the value 0.
+
 ### When the answer is lost
 
 After an `UnknownOutcomeError`, the changes can be saved or not. **The client never sends a write again.** Give each
@@ -216,6 +221,8 @@ with lobsterdb.Client("http://127.0.0.1:7600", os.environ["LOBSTER_TOKEN"]) as d
     record = {"title": "Bill of March"}
     saved = db.write([{"op": "insert", "collection": "documents", "record": record}])
     id = saved.inserted_ids[0]
+    if id is None:
+        raise SystemExit("It is saved, but the server gives no id")
     db.upload_file("documents", id, "scan", name="march.txt", content=b"24.50 EUR\n")
     try:
         file = db.download_file("documents", id, "scan", to="bill.txt")

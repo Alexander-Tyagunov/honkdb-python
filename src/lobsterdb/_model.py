@@ -223,7 +223,8 @@ class Result:
 class WriteResult:
     """The answer to a write that is on the disk of the server."""
 
-    inserted_ids: list[int]
+    inserted_ids: list[int | None]
+    """One for each ``insert``, in their order. It is ``None`` when the server gives no id."""
     change: int | None
     """The number of the change, or ``None`` when the database keeps no history."""
     types: dict[str, dict[str, str]]
@@ -245,7 +246,8 @@ class DryRunResult:
     server wrote it."""
     records: list[dict[str, Any]] = field(repr=False)
     """``collection``, ``id``, ``before`` and ``after``. A state is ``None`` without a record. A new
-    record has no ``id`` when the role of the token has rules for single records."""
+    record has no ``id`` when the role of the token has rules for single records. An ``id`` is
+    ``None`` when the server gives none."""
     more: int
     """The number of changed records that are not in ``records``."""
     triggers: list[dict[str, Any]] = field(repr=False)

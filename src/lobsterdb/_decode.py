@@ -208,6 +208,11 @@ def _to_int(value: Any) -> int:
     return number
 
 
+def _to_id(value: Any) -> int | None:
+    """Reads the id of a record. 0 is never one: the server sends it when it gives no id."""
+    return _to_int(value) or None
+
+
 def _to_decimal(value: Any) -> Decimal:
     # LobsterDB sends a text. A JSON number could have an exponent such as 1e999999999, which needs
     # far more memory than its text when somebody writes it out.
@@ -270,7 +275,7 @@ def _typed(entries: list[dict[str, Any]], types: Types, collection: str | None =
     try:
         for entry in entries:
             if entry.get("id") is not None:
-                entry["id"] = _to_int(entry["id"])
+                entry["id"] = _to_id(entry["id"])
             name = entry.get("collection", collection)
             fields = types.get(name, {}) if type(name) is str else {}
             for state in _STATES:
@@ -288,10 +293,10 @@ def _typed(entries: list[dict[str, Any]], types: Types, collection: str | None =
         raise ProtocolError(detail="a value does not fit its type")
 
 
-def _ids(body: dict[str, Any]) -> list[int]:
+def _ids(body: dict[str, Any]) -> list[int | None]:
     ids = _get(body, "inserted_ids", list)
     try:
-        return [_to_int(value) for value in ids]
+        return [_to_id(value) for value in ids]
     except ValueError:
         pass
     raise ProtocolError(detail="the answer has no valid 'inserted_ids'")
