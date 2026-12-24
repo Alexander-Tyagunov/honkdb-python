@@ -26,6 +26,7 @@ ROLES = {
     "query_async.py": "read",
     "edit.py": "write",
     "write.py": "write",
+    "write_keys.py": "write",
     "write_unknown.py": "write",
     "create_collection.py": "write",
     "files.py": "write",
@@ -157,3 +158,23 @@ class Examples(unittest.TestCase):
                 else:
                     self.assertTrue(is_known)
                     self.assertEqual(output, answer_in(GUIDE, "connection.py"))
+
+    def test_a_write_with_a_key(self) -> None:
+        server = self.serve()
+        token = server.add_token("writer", "write")
+        output = self.run_example("write_keys.py", server.url, token)
+        self.assertEqual(output, answer_in(GUIDE, "write_keys.py"))
+        writes = []
+
+        def reply(request: bytes, _count: int) -> bytes | None:
+            answer = forward(server.port, request)
+            if not request.startswith(b"POST /v1/write "):
+                return answer
+            writes.append(request)
+            return None if len(writes) == 1 else answer
+
+        between = FalseServer(reply)
+        self.addCleanup(between.close)
+        output = self.run_example("write_keys.py", between.url, token)
+        self.assertEqual(output, "saved, and the answer came again")
+        self.assertEqual(len(writes), 2)

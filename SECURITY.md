@@ -23,7 +23,8 @@ There is no release yet. Only the newest commit of the branch `main` gets correc
   from values.
 - It limits the time of a call, and the size, the depth and the number of values of an answer.
 - It uses an answer only when it has the random value of its request, and refuses an answer to another request.
-- It never sends a write again.
+- It sends each write one time. With the option `write_keys`, it can send a write again after a lost answer, with the
+  same random key, and the server saves it one time. No error and no log shows the key.
 - The text of an error has no token, no address and no data.
 
 ## What it does not protect
