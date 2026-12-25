@@ -28,3 +28,13 @@
 - A whole number in an answer can have 1,000 digits, as in LobsterDB.
 - The client reads the code and the message of an error only when the answer has at most 256 KiB. The errors of
   LobsterDB are much shorter.
+- `write` and `dry_run` take the operation `add_fields`. The results have `added_fields` and `second_links`, and a dry
+  run tells which roles of the database could use a new field. `RolesCanUseError` is the error when a person must decide
+  about them. The client refuses an empty `fill`, a `None` in it and an empty list of `fields`.
+- `download_file` compares the bytes with the SHA-256 of the server. A difference is a `ProtocolError` with the code
+  `file_hash_mismatch`. `sha256` is in the result, and in the value of a `file` field.
+- `upload_file` takes `expected`, a SHA-256 or `NO_FILE`, and then replaces only this file.
+- `info` returns the version of the server and what it can do.
+- The results have the members of an answer that the client does not read in `other`.
+- After `write`, `edit`, `upload_file` or `backup`, an error with a code that the client does not know is an
+  `UnknownOutcomeError`, with the code in `reason`.

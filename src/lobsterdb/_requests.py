@@ -21,8 +21,11 @@ from ._model import (
     Download,
     DryRunResult,
     HistoryPage,
+    Missing,
+    NoFile,
     Param,
     Result,
+    ServerInfo,
     WriteResult,
 )
 
@@ -35,6 +38,7 @@ MAX_ANSWER = 17 << 20
 MAX_ID = (1 << 63) - 1
 _ID = re.compile("0|[1-9][0-9]{0,18}")
 _NAME = re.compile(r"\w{1,255}")
+_HASH = re.compile("[0-9a-f]{64}")
 _PART = "[A-Za-z0-9!#$&^_.+-]{1,127}"
 _MEDIA_TYPE = re.compile(f"{_PART}/{_PART}(?:; ?charset=[A-Za-z0-9-]{{1,40}})?")
 PARAM_TYPE = re.compile(
@@ -57,6 +61,8 @@ class Request(Generic[T]):
     body: bytes | None = None
     content_type: str = "application/json"
     file_name: str | None = None
+    # The hash of the file that the field must have now.
+    expected_file: str | None = None
     changes_data: bool = False
     has_token: bool = True
     can_retry: bool = True
@@ -83,6 +89,8 @@ class Request(Generic[T]):
             lines += [f"Content-Type: {self.content_type}", f"Content-Length: {len(self.body)}"]
         if self.file_name is not None:
             lines.append(f"Lobster-File-Name: {self.file_name}")
+        if self.expected_file is not None:
+            lines.append(f"Lobster-File-Expected: {self.expected_file}")
         return ("\r\n".join(lines) + "\r\n").encode("ascii")
 
 
@@ -184,7 +192,7 @@ def write(
         operation,
         "POST",
         "/v1/write",
-        _decode.write,
+        functools.partial(_decode.write, adds_fields=_adds_fields(body)),
         _json_body(operation, body),
         changes_data=True,
         can_retry=False,
@@ -198,7 +206,7 @@ def dry_run(changes: Sequence[Mapping[str, Any]]) -> Request[DryRunResult]:
         "dry_run",
         "POST",
         "/v1/write",
-        _decode.dry_run,
+        functools.partial(_decode.dry_run, adds_fields=_adds_fields(body)),
         _json_body("dry_run", body),
         # It saves nothing, but it goes to the address for writes. Only a read is sent again.
         can_retry=False,
@@ -235,7 +243,13 @@ def history(
 
 
 def upload_file(
-    collection: str, id: int, field: str, name: str, content: bytes, media_type: str | None
+    collection: str,
+    id: int,
+    field: str,
+    name: str,
+    content: bytes,
+    media_type: str | None,
+    expected: str | NoFile | Missing = Missing.MISSING,
 ) -> Request[int | None]:
     data, size = None, 0
     if isinstance(content, bytes | bytearray | memoryview):
@@ -265,14 +279,28 @@ def upload_file(
             detail="the name of a file has 1 to 255 bytes, without /, \\, : and control "
             "characters, and not only points and spaces",
         )
+    target = _file_target("upload_file", {"collection": collection, "id": id, "field": field})
+    expected = exact(expected)
+    if isinstance(expected, str) and _HASH.fullmatch(expected):
+        # The hash is as private as the file, and a proxy writes addresses to its log.
+        target += "&expected=sha256"
+    elif expected is NoFile.NO_FILE:
+        target += "&expected=null"
+    elif expected is not Missing.MISSING:
+        raise ConfigError(
+            operation="upload_file",
+            detail="expected must be NO_FILE, or a SHA-256 with 64 of the characters 0-9 and a-f. "
+            "For an upload that compares nothing, leave expected out",
+        )
     return Request(
         "upload_file",
         "PUT",
-        _file_target("upload_file", {"collection": collection, "id": id, "field": field}),
+        target,
         _decode.upload,
         data,
         content_type=exact(media_type),
         file_name=coded,
+        expected_file=expected if isinstance(expected, str) else None,
         changes_data=True,
         can_retry=False,
         is_file=True,
@@ -298,6 +326,10 @@ def download_file(collection: str, id: int, field: str) -> Request[Download]:
 def key_time(operation: str) -> Request[int | None]:
     """Asks for how many seconds the server knows a key. It is a part of a write."""
     return Request(operation, "GET", "/v1/info", _decode.key_time)
+
+
+def info() -> Request[ServerInfo]:
+    return Request("info", "GET", "/v1/info", _decode.info)
 
 
 def describe() -> Request[str]:
@@ -408,6 +440,26 @@ def _has_wrong_expected(change: object) -> bool:
     return not isinstance(expected, dict) or not expected
 
 
+def _problem_of_fields(change: object) -> str | None:
+    """Looks at ``add_fields``. A program that lost a value must not get records without one."""
+    if not isinstance(change, dict) or change.get("op") != "add_fields":
+        return None
+    if change.get("fields") == []:
+        return "fields must have at least one field"
+    fill = change.get("fill")
+    if "fill" in change and (not isinstance(fill, dict) or not fill or None in fill.values()):
+        return (
+            "fill must be a dictionary with at least one field, and no value can be None. To fill "
+            "nothing, leave fill out"
+        )
+    return None
+
+
+def _adds_fields(body: dict[str, Any]) -> bool:
+    changes = body["changes"]
+    return any(isinstance(one, dict) and one.get("op") == "add_fields" for one in changes)
+
+
 def _changes(
     operation: str, changes: Sequence[Mapping[str, Any]], reason: str | None
 ) -> dict[str, Any]:
@@ -421,6 +473,9 @@ def _changes(
                 detail=f"expected in change {position} must be a dictionary with at least one "
                 "field. For a write that compares nothing, leave expected out",
             )
+        problem = _problem_of_fields(change)
+        if problem is not None:
+            raise ConfigError(operation=operation, detail=f"in change {position}, {problem}")
     if any(_has_wrong_id(change) for change in copy):
         raise ConfigError(
             operation=operation,

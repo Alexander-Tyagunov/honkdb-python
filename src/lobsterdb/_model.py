@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+import enum
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import Any, TypeVar
 
@@ -59,6 +60,25 @@ class Param:
 
     type: str
     value: Any = field(repr=False)
+
+
+class NoFile(enum.Enum):
+    """The type of :data:`NO_FILE`."""
+
+    NO_FILE = "no file"
+
+    def __repr__(self) -> str:
+        return self.name
+
+
+NO_FILE = NoFile.NO_FILE
+"""For ``expected`` of an upload: the field must have no file."""
+
+
+class Missing(enum.Enum):
+    """The value of an argument that the caller left out, when ``None`` would be a mistake."""
+
+    MISSING = "missing"
 
 
 class LobsterError(Exception):
@@ -172,6 +192,15 @@ class RequestError(LobsterError):
     default_code = "request_refused"
 
 
+class RolesCanUseError(RequestError):
+    """A role of the database would see or write a new field. Nothing was saved.
+
+    A dry run shows which roles. A person decides if they may use the field.
+    """
+
+    default_code = "roles_can_use"
+
+
 class RecordChangedError(LobsterError):
     """Another program changed the record after the read, so the server saved nothing.
 
@@ -206,14 +235,21 @@ class ProtocolError(LobsterError):
 class UnknownOutcomeError(LobsterError):
     """A write was sent, and nobody knows if the server saved it.
 
-    Read the data before you send the write again. ``reason`` is the code of the problem.
+    Read the data before you send the write again. ``reason`` is the code of the problem. It can
+    also be a code of a later server that this package does not know.
     """
 
     default_code = "unknown_outcome"
 
     @property
     def reason(self) -> str | None:
-        return self.detail
+        # A sentence for the reader can follow the code.
+        return self.detail.partition(".")[0] if self.detail else None
+
+
+def _others() -> Any:
+    """The members of an answer that this version does not read. They can be data."""
+    return field(default_factory=dict, repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -226,6 +262,7 @@ class Stats:
     plan: str | None = None
     scanned: int | None = None
     elapsed_us: int | None = None
+    other: Mapping[str, Any] = _others()
 
 
 @dataclass(frozen=True, slots=True)
@@ -236,6 +273,8 @@ class Result:
     types: tuple[str, ...]
     rows: list[list[Any]] = field(repr=False)
     stats: Stats
+    other: Mapping[str, Any] = _others()
+    """The members of the answer that this version does not read, as the server wrote them."""
 
     def records(self) -> Iterator[dict[str, Any]]:
         """Gives each row as a dictionary with the names of the columns."""
@@ -249,6 +288,36 @@ class Result:
 
     def __len__(self) -> int:
         return len(self.rows)
+
+
+@dataclass(frozen=True, slots=True)
+class AddedField:
+    """A field that ``add_fields`` added."""
+
+    collection: str
+    field: str
+    filled: int
+    """The number of records that got the value of ``fill``."""
+    visible_to_roles: list[str] | bool | None = None
+    """Which roles of the database can see the field: their names, or only if there is one. It is
+    ``None`` when the server did not tell it, as after a write. ``None`` does not mean "no role"."""
+    writable_by_roles: list[str] | bool | None = None
+    """Which roles can write the field, in the same way."""
+    other: Mapping[str, Any] = _others()
+
+
+@dataclass(frozen=True, slots=True)
+class SecondLink:
+    """A warning: ``collection`` has two links to ``target`` now.
+
+    A query with ``has(collection)`` must name the link, as in ``use``.
+    """
+
+    collection: str
+    field: str
+    target: str
+    use: str
+    other: Mapping[str, Any] = _others()
 
 
 @dataclass(frozen=True, slots=True)
@@ -273,6 +342,13 @@ class WriteResult:
     replayed: bool
     """``True`` when an earlier try of this call had already saved the changes. The server then
     repeats its answer, without the values in ``defaults`` and ``triggers``."""
+    added_fields: list[AddedField] | None = field(default_factory=list)
+    """The new fields. It is ``None`` when the server does not tell them, as when it repeats an
+    earlier answer. ``None`` does not mean that there is no new field."""
+    second_links: list[SecondLink] | None = field(default_factory=list)
+    """Warnings about new links. It is ``None`` in the same case."""
+    other: Mapping[str, Any] = _others()
+    """The members of the answer that this version does not read, as the server wrote them."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -288,6 +364,11 @@ class DryRunResult:
     more: int
     """The number of changed records that are not in ``records``."""
     triggers: list[dict[str, Any]] = field(repr=False)
+    added_fields: list[AddedField] | None = field(default_factory=list)
+    """The new fields, or ``None`` when the server does not tell them."""
+    second_links: list[SecondLink] | None = field(default_factory=list)
+    other: Mapping[str, Any] = _others()
+    """The members of the answer that this version does not read, as the server wrote them."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -300,6 +381,8 @@ class HistoryPage:
     entries: list[dict[str, Any]] = field(repr=False)
     more: int
     """The number of entries that did not fit. It is 0 for a page of the log of all changes."""
+    other: Mapping[str, Any] = _others()
+    """The members of the answer that this version does not read, as the server wrote them."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -311,6 +394,9 @@ class Download:
     size: int
     content: bytes | None = field(repr=False)
     """The bytes, or ``None`` when they went to ``to``."""
+    sha256: str | None = field(default=None, repr=False)
+    """The SHA-256 of the content, which the client compared with the bytes. It is ``None`` when the
+    server did not send it. Keep it as private as the file."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -319,3 +405,18 @@ class BackupResult:
 
     file: str
     records: int
+    other: Mapping[str, Any] = _others()
+
+
+@dataclass(frozen=True, slots=True)
+class ServerInfo:
+    """What the server says about itself."""
+
+    version: str
+    schema_changes: list[str]
+    """The operations that change the fields of a collection, such as ``add_fields``. It is empty
+    for a server without them."""
+    key_seconds: int | None
+    """For how many seconds the server knows the key of a write, or ``None`` without keys."""
+    other: Mapping[str, Any] = _others()
+    """The other members of the answer, such as ``limits``, as the server wrote them."""

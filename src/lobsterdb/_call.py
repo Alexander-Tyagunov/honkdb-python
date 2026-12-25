@@ -28,6 +28,7 @@ from ._model import (
     RecordChangedError,
     RequestError,
     RequestTimeout,
+    RolesCanUseError,
     ServerError,
     UnknownOutcomeError,
     inner,
@@ -43,6 +44,21 @@ IDLE_TIME = 5.0
 _MAX_WAIT = 10.0
 # The reason of an unknown outcome after an error that does not come from the call.
 OUTSIDE = "error_in_program"
+# With one of these codes, the contract promises that a write is not saved.
+_NOT_SAVED = set(
+    "invalid_request invalid_query invalid_input invalid_value unknown_name unauthorized forbidden "
+    "not_allowed not_found record_not_found method_not_allowed request_timeout id_exists "
+    "not_unique broken_link backup_running no_backup_dir cursor_expired key_reused record_changed "
+    "roles_can_use request_too_large wrong_host required check_failed query_too_large "
+    "query_timeout result_too_large write_too_large rate_limited busy disk_full".split()
+)
+# The other codes of the contract.
+_OPEN = {"internal"}
+# The text of the server can have data, so it does not go into the text of the error.
+_NEW_CODE = (
+    ". This client does not know the code, so the write can be saved. server_message() has the "
+    "text of the server"
+)
 # For a look at the server, these errors mean "no".
 NOT_UP = (BusyError, ConnectionFailed, RequestTimeout)
 
@@ -50,6 +66,7 @@ NOT_UP = (BusyError, ConnectionFailed, RequestTimeout)
 def _refusal(request: Request[Any], answer: Answer) -> LobsterError:
     status = answer.status
     kind: type[LobsterError] = ServerError
+    detail = None
     code, message = server_error(answer)
     if status < 400:
         # Also the error for a redirect, which could take the token to another server.
@@ -63,6 +80,12 @@ def _refusal(request: Request[Any], answer: Answer) -> LobsterError:
         kind, code = BusyError, code or ("rate_limited" if status == 429 else None)
     elif (status, code) == (409, "record_changed"):
         kind = RecordChangedError
+    elif (status, code) == (409, "roles_can_use"):
+        kind = RolesCanUseError
+        detail = (
+            "nothing was saved. Roles of the database would see or write a new field, and a person "
+            "decides that"
+        )
     elif status < 500:
         kind = RequestError
     elif status == 507:
@@ -71,6 +94,7 @@ def _refusal(request: Request[Any], answer: Answer) -> LobsterError:
         code,
         operation=request.operation,
         status=status,
+        detail=detail,
         request_id=request_id(answer),
         server=message,
     )
@@ -80,13 +104,13 @@ def _says_not_saved(answer: Answer) -> bool:
     """Is it an error of LobsterDB that says that nothing was saved?
 
     A proxy between the client and the server can send the same status after the server saved the
-    data, so the status alone is not sufficient.
+    data, so the status alone is not sufficient. A code that this client does not know can mean
+    anything.
     """
     code, _ = server_error(answer)
-    if code is None or b"lobster-api-version" not in answer.headers:
+    if code not in _NOT_SAVED or b"lobster-api-version" not in answer.headers:
         return False
-    # With this code, another request with the same key can still save the data.
-    is_refused = 400 <= answer.status < 500 and code != "in_progress"
+    is_refused = 400 <= answer.status < 500
     return is_refused or (answer.status, code) in ((503, "busy"), (507, "disk_full"))
 
 
@@ -260,7 +284,9 @@ class Call(Generic[T]):
             return self._value
         error = _refusal(self.request, answer)
         if self.request.changes_data and not _says_not_saved(answer):
-            raise self.end(self.unknown(error))
+            code, _ = server_error(answer)
+            is_new = code is not None and code not in _NOT_SAVED | _OPEN
+            raise self.end(self.unknown(error, _NEW_CODE if is_new else ""))
         if answer.status not in (429, 503) or self.request.is_look:
             raise self.end(error)
         return self._wait(error, answer.headers.get(b"retry-after"))
@@ -298,11 +324,11 @@ class Call(Generic[T]):
             self.needs_new = True
         return self._wait(error, None)
 
-    def unknown(self, error: LobsterError) -> UnknownOutcomeError:
+    def unknown(self, error: LobsterError, more: str = "") -> UnknownOutcomeError:
         return UnknownOutcomeError(
             operation=self.request.operation,
             status=error.status,
-            detail=error.code,
+            detail=error.code + more,
             request_id=error.request_id,
             server=error.server_message(),
         )

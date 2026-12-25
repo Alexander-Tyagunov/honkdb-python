@@ -188,6 +188,7 @@ class Real(unittest.TestCase):
                 ),
                 "download": lambda: client.download_file("things", id, "scan"),
                 "describe": lambda: client.describe(),
+                "info": lambda: client.info(),
                 "health": lambda: client.health(),
                 "ready": lambda: client.ready(),
             }

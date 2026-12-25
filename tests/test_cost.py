@@ -91,8 +91,8 @@ class Cost(Attack):
 
     @both
     def test_a_long_error_has_only_its_status(self, kind) -> None:
-        for size, code in ((200 << 10, "bad_query"), (300 << 10, "request_refused")):
-            body = {"error": {"code": "bad_query", "message": "x" * size}}
+        for size, code in ((200 << 10, "invalid_query"), (300 << 10, "request_refused")):
+            body = {"error": {"code": "invalid_query", "message": "x" * size}}
             with kind(self.false(answer(body, 400)).url, MARKER) as client:
                 error = self.fails(lobsterdb.RequestError, lambda c=client: c.query("things"))
                 self.assertEqual((error.code, error.status), (code, 400))

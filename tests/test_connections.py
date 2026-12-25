@@ -35,6 +35,7 @@ def calls(client, name):
     yield client.upload_file(name, 1, "scan", name="a.txt", content=b"a")
     yield client.download_file(name, 1, "scan")
     yield client.describe()
+    yield client.info()
     yield client.health()
     yield client.ready()
 async def run():
@@ -65,7 +66,7 @@ class Connections(unittest.TestCase):
                 if kind == "other":
                     self.assertEqual(seen, [["socket.getaddrinfo", "('localhost', 1)"]])
                     continue
-                self.assertEqual(count, 10)
+                self.assertEqual(count, 11)
                 # A search for a literal address asks no other computer.
                 self.assertIn("socket.connect", {event for event, _ in seen})
                 self.assertEqual({at for _, at in seen}, {f"('127.0.0.1', {server.port})"})

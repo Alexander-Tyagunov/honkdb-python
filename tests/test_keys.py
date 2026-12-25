@@ -238,6 +238,16 @@ class Keys(Base):
             self.assertEqual((kinds_of(server), keys_of(server)), ("iWW", []))
 
     @both
+    def test_other_members_of_the_question_do_not_count(self, kind) -> None:
+        odd = {"version": None, "schema_changes": "x", "limits": [], "name": 5, "new": {"a": 1}}
+        for more in (odd, {}):
+            data = answer({"idempotency": {"seconds": 3600}} | more)
+            server = self.serve(SAVED, info=[data])
+            with kind(server.url, MARKER, write_keys=True) as client:
+                self.assertEqual(client.write(WRITE).change, 2)
+            self.assertEqual((kinds_of(server), len(keys_of(server))), ("iW", 1))
+
+    @both
     def test_an_error_of_the_question_sends_no_write(self, kind) -> None:
         for data, error_kind in (
             (refusal(401, "unauthorized"), lobsterdb.AuthError),

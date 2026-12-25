@@ -89,8 +89,8 @@ class Limits(unittest.TestCase):
     @both
     def test_a_deep_value_comes_back_in_each_answer(self, kind) -> None:
         server = self.start()
-        # The deepest value that the server has. Over HTTP, only a fixed text in a rule can be so.
-        text = "[" * 127 + "]" * 127
+        # The deepest value that this server saves. Only a fixed text in a rule can be so deep.
+        text = "[" * 64 + "]" * 64
         rule = f'on insert do insert things {{ n: 1, j: "{text}" }}'
         with kind(server.url, server.token) as client:
             source = {"op": "create_collection", "collection": "source", "fields": FIELDS[:1]}
