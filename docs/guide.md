@@ -93,7 +93,7 @@ asyncio.run(main())
 | `timestamp` | `str` in UTC, such as `2026-12-24T04:33:42.5Z` | `datetime.datetime` with a time zone, to the microsecond |
 | `appointment` | `str`, with the zone in brackets | `Param("appointment", "2027-05-03T09:00:00[Europe/Paris]")` |
 | `file` | `dict` with `name`, `type` and `size` | not possible |
-| `json` | `dict`, `list`, `str`, `int`, `float`, `bool` or `None` | not possible |
+| `json` | `dict`, `list`, `str`, `int`, `float`, `bool` or `None`. An `int` keeps each digit | not possible |
 | null | `None` | `None` |
 
 - `int` and `Decimal` keep each digit. A `float` does not, so do not use it for money. A `decimal` has at most 29 digits
@@ -509,11 +509,21 @@ The value does not prove who the server is. Only `https` does.
 | Time for a call, with its repetitions | 45 s, or `timeout` |
 | Time for a call with a file, and for a backup | 150 s, or `file_timeout` |
 | Connections | 10, or `max_connections` up to 256 |
-| Size of a request | 4 MiB |
+| Size of a request | 4 MiB, or 1 MiB when the server has less than 512 MiB of memory |
 | Size of a file | 25 MiB |
-| Size of an answer | 16 MiB |
+| Size of an answer | 16 MiB. The client stops at 17 MiB |
 | Values in an answer | 2,000,000, or `max_values` |
-| Lists and objects inside of each other, in an answer | 128 levels |
+| Lists and objects inside of each other, in an answer | 131 levels |
+
+Each list and object of an answer counts as four values. When an answer has too many values, lists and objects, or
+bytes for the client, a read gives a `ProtocolError` with the code `answer_too_large`. Its text names the limit and what
+helps. After a write, the error is an `UnknownOutcomeError`, and its `reason` is `answer_too_large`. The client doesn't
+send the write again. The server has a limit of its own for an answer, with the code `result_too_large` in a
+`RequestError`.
+
+The server also limits the work of one write. Its changes can read and write 128 MiB of records, and no new change
+starts after 30 s. With more work, or with a request that is too large for the server, you get a `RequestError` with the
+code `write_too_large` or `request_too_large`, and nothing is saved. Send fewer changes in one call then.
 
 Before each request, the client looks at two clocks of its computer. When one of them says that the time of the call is
 over, for example after the computer slept, it sends nothing. A clock that went back does not change the time of a call.

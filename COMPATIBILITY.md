@@ -1,7 +1,7 @@
 # Compatibility
 
 The client is for version 1 of the HTTP API of LobsterDB. The tests use a server of the commit
-`7401795bf5b465b7a9fb5c663ffd70be5badb66570f80701c702d9911e048af9`, on macOS on a Mac with an Apple processor.
+`ce315873711b0bd667dfb547d84c36c5141f3409703c345561d63214a71f82ae`, on macOS on a Mac with an Apple processor.
 
 | Version | All tests with this code |
 | --- | --- |
