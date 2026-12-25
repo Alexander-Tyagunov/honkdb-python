@@ -409,14 +409,22 @@ did you mean 'price'?
 - After Ctrl+C or a cancelled task, a write that was already sent can be saved too. The `KeyboardInterrupt` or the
   `CancelledError` then has the note `write: unknown_outcome`, or `edit: unknown_outcome`, in `__notes__`. The client
   starts no new try.
-- The same is true when your own function for a signal raises an error during a call. You get that error unchanged, with
-  the same note.
+- The same is true when your own function for a signal raises an error during a call. You get that error, with the same
+  note.
+- Two kinds of errors from such a function can look like an error of the client. A `ValueError` or a `TypeError` can
+  become a `ConfigError` while the client checks the arguments, and nothing was sent. A `ValueError` can become an
+  `UnknownOutcomeError` while the client reads the answer. For a time limit of your own, raise a `TimeoutError` or an
+  error of your own class.
 - An error of this package from such a function would look like the result of the call, for example when it writes a log
   entry with a client. When a write was already sent, you get an `UnknownOutcomeError`, and its `__cause__` is that
   error. Give such a function a client of its own.
 - The client still works after such an error. A function for a signal can also use the client that it interrupts, but it
   can need a connection more. When all are in use, it waits until its own time is over and then gets a
   `RequestTimeout`, and it sends nothing.
+- When the process is copied with `os.fork` during a call, only the first process goes on with the call. In the copy, it
+  ends with a `ConfigError` with the code `other_process`, or with an `UnknownOutcomeError` when a write was already
+  sent. New calls work in the copy with connections of their own. An `AsyncClient` belongs to one event loop, so the
+  copy needs a new one.
 - With asyncio, an error in a function for a signal can end the whole event loop. Then `asyncio.run` raises it, and not
   the call. A write that was already sent can be saved.
 

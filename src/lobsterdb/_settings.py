@@ -6,6 +6,7 @@ import ipaddress
 import os
 import re
 import ssl
+import sys
 from dataclasses import dataclass
 
 from ._model import ConfigError, Hidden
@@ -146,6 +147,10 @@ class Limits:
     write_keys: bool
 
     def __post_init__(self) -> None:
+        # Without the global lock, two threads could change a list of connections at the same time.
+        if not getattr(sys, "_is_gil_enabled", lambda: True)():
+            detail = "free-threaded Python is not supported, start it with PYTHON_GIL=1"
+            raise ConfigError("free_threaded", detail=detail)
         for name in ("timeout", "file_timeout", "connect_timeout"):
             # This number, and not the object of the caller, is the limit.
             object.__setattr__(self, name, check_time(getattr(self, name), name))

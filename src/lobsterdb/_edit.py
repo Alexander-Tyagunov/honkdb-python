@@ -6,13 +6,14 @@ import dataclasses
 import functools
 import inspect
 import json
+import os
 import random
 import re
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from . import _clock, _decode, _requests
+from . import _clock, _decode, _fork, _requests
 from ._http import Answer
 from ._model import (
     ConfigError,
@@ -118,6 +119,7 @@ class Edit:
 
     def __init__(
         self,
+        process: int,
         collection: str,
         id: int,
         fields: Sequence[str],
@@ -126,6 +128,7 @@ class Edit:
         timeout: float,
     ) -> None:
         self._time_limit, self._start = check_time(timeout), _clock.now()
+        self.process = process
         # Copies, because an object of the caller could give another value the second time.
         collection = _requests.exact(collection)
         names: tuple[str, ...] = ()
@@ -147,6 +150,9 @@ class Edit:
         self._runs = 0
 
     def left(self) -> float:
+        if os.getpid() != self.process:
+            # The other process goes on, and two would make the change two times.
+            raise ConfigError("other_process", operation="edit", detail=_fork.DETAIL)
         # Both clocks count, because a computer that slept must not send an old write.
         left = self._time_limit - _clock.passed(self._start)
         if left <= 0:

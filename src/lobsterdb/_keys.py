@@ -55,12 +55,13 @@ class KeyedWrite(Call[T]):
 
     def __init__(
         self,
+        process: int,
         request: _requests.Request[T],
         timeout: float | None,
         limits: Limits,
         support: Support,
     ) -> None:
-        super().__init__(request, timeout, limits)
+        super().__init__(process, request, timeout, limits)
         self._support = support
         self._first: _clock.Moment | None = None
         self._key: Hidden | None = None
@@ -171,8 +172,12 @@ class KeyedWrite(Call[T]):
 
 
 def call_for(
-    request: _requests.Request[T], timeout: float | None, limits: Limits, support: Support
+    process: int,
+    request: _requests.Request[T],
+    timeout: float | None,
+    limits: Limits,
+    support: Support,
 ) -> Call[T]:
     if limits.write_keys and request.takes_key:
-        return KeyedWrite(request, timeout, limits, support)
-    return Call(request, timeout, limits)
+        return KeyedWrite(process, request, timeout, limits, support)
+    return Call(process, request, timeout, limits)

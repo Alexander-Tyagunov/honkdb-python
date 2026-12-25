@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import itertools
 import queue
 from collections import deque
 from typing import TYPE_CHECKING, Any
 
-from ._call import Call
+from ._call import Call, is_foreign
 
 if TYPE_CHECKING:
     from ._sync import _Connection
@@ -34,28 +35,30 @@ class Pool:
         self._line.append(place)
         while self._line.index(place) >= self._most:
             wait = min(call.left(), LOOK)
-            if wait <= 0:
+            if wait <= 0 or call.is_copied:
                 return False
             try:
                 place.get(timeout=wait)
-            except queue.Empty:
-                pass
+            except queue.Empty as error:
+                if is_foreign(error):
+                    raise
         return True
 
     def leave(self, place: queue.SimpleQueue[None]) -> None:
         """Gives the place to the next one. A second call does nothing."""
-        try:
+        if place in self._line:
             self._line.remove(place)
-            following = self._line[self._most - 1]
-        except (ValueError, IndexError):
-            return
-        # When an error comes before this line, the next one still looks for itself.
-        following.put(None)
+            # At most one, and none when nobody waits. When an error comes before this line, the
+            # next one still looks for itself.
+            for following in itertools.islice(self._line, self._most - 1, self._most):
+                following.put(None)
 
     def close_idle(self) -> None:
         while True:
             try:
                 connection = self.idle.pop()
-            except IndexError:
+            except IndexError as error:
+                if is_foreign(error):
+                    raise
                 return
             connection.close()

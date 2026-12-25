@@ -18,6 +18,7 @@ FILES = [
     "_clock.py",
     "_decode.py",
     "_edit.py",
+    "_fork.py",
     "_http.py",
     "_keys.py",
     "_model.py",

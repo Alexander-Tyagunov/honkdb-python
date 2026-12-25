@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from itertools import pairwise
 from typing import Any, Generic, TypeVar
 
-from . import _clock
+from . import _clock, _fork
 from ._decode import request_id, server_error
 from ._http import CHECK_FAILED, Answer
 from ._model import (
@@ -120,8 +120,10 @@ class Wait:
 class Call(Generic[T]):
     """One operation with all its attempts. It decides if there is another one."""
 
-    def __init__(self, request: Request[T], timeout: float | None, limits: Limits) -> None:
-        self.request = request
+    def __init__(
+        self, process: int, request: Request[T], timeout: float | None, limits: Limits
+    ) -> None:
+        self.process, self.request = process, request
         usual = limits.file_timeout if request.is_file else limits.timeout
         self.time_limit = usual if timeout is None else check_time(timeout)
         self._start = _clock.now()
@@ -143,6 +145,23 @@ class Call(Generic[T]):
     def is_unknown(self) -> bool:
         """Did a write go out, so that only an answer can say if it is saved?"""
         return self.request.changes_data and self.was_sent
+
+    @property
+    def is_copied(self) -> bool:
+        """Is this the copy of the process in which the call began?"""
+        return os.getpid() != self.process
+
+    def copied(self) -> LobsterError | None:
+        """Returns the error that ends the call in a copy of the process.
+
+        The other process has the connection and goes on. With both, a write could go out twice.
+        """
+        if not self.is_copied:
+            return None
+        error = ConfigError(
+            "other_process", operation=self.request.operation, detail=_fork.DETAIL
+        )
+        return self.end(self.unknown(error) if self.is_unknown else error)
 
     def end(self, error: E) -> E:
         """Makes this error the one that the call decided on."""
@@ -192,6 +211,8 @@ class Call(Generic[T]):
 
     def before_send(self) -> None:
         """Comes directly before the first byte goes out. An error stops the attempt."""
+        if self.is_copied:
+            raise OSError
         if self.is_late():
             is_edit = self.request.operation == "edit"
             detail = f"nothing was {'saved' if is_edit else 'sent'}"
@@ -295,12 +316,15 @@ def new_file(to: str | os.PathLike[str]) -> Iterator[Callable[[], Callable[[byte
     An existing file or link is an error. The value starts the file again for each attempt.
     """
     code = None
+    process = os.getpid()
     try:
         # One time, so that the file that goes away after an error is this one.
         to = os.fspath(to)
         flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0)
-        out = os.fdopen(os.open(to, flags, 0o600), "wb")
+        out = _fork.guard(os.fdopen(os.open(to, flags, 0o600), "wb"), process)
     except (OSError, TypeError, ValueError) as error:
+        if is_foreign(error):
+            raise
         code = "file_exists" if isinstance(error, FileExistsError) else "cannot_write"
     if code is not None:
         raise ConfigError(code, operation="download_file")
@@ -310,7 +334,9 @@ def new_file(to: str | os.PathLike[str]) -> Iterator[Callable[[], Callable[[byte
         is_full = False
         try:
             out.write(part)
-        except OSError:
+        except OSError as error:
+            if is_foreign(error):
+                raise
             is_full = True
         if is_full:
             raise inner(ConfigError("cannot_write", operation="download_file"))
@@ -324,6 +350,8 @@ def new_file(to: str | os.PathLike[str]) -> Iterator[Callable[[], Callable[[byte
         with out:
             yield start
     except BaseException:
-        with contextlib.suppress(OSError):
-            os.unlink(to)
+        # In a copy of the process, the file belongs to the other one.
+        if os.getpid() == process:
+            with contextlib.suppress(OSError):
+                os.unlink(to)
         raise

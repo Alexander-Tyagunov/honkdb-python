@@ -5,12 +5,16 @@ Each test has a time limit, because the fault that it looks for is a call that n
 
 import asyncio
 import os
+import queue
 import random
 import signal
+import socket
+import ssl
 import sys
 import threading
 import time
 import unittest
+from unittest import mock
 
 import lobsterdb
 from support import MARKER, OK, WRITE, Attack, answer
@@ -72,7 +76,7 @@ class Signals(Attack):
                 self.fail(f"after an error at {where}: {error!r}")
         self.assertLessEqual(len(client._pool.idle), PLACES)
 
-    def stop_at(self, count: int, action) -> str | None:
+    def stop_at(self, count: int, action, error: Exception | None = None) -> str | None:
         """Raises an error at this line of the package, counted from the start of the call."""
         seen = 0
         where = None
@@ -86,7 +90,7 @@ class Signals(Attack):
                 seen += 1
                 if seen == count:
                     where = f"{os.path.basename(file)}:{frame.f_lineno}"
-                    raise Stop
+                    raise error or Stop
             return look
 
         before = sys.gettrace()
@@ -110,6 +114,53 @@ class Signals(Attack):
                     break
                 self.still_works(client, where)
             self.assertGreater(count, 100)
+
+    def test_no_error_of_the_program_disappears(self) -> None:
+        # The client has a rule of its own for each of these when it comes from Python itself.
+        kinds = [IndexError, queue.Empty, TimeoutError, ConnectionResetError, ssl.SSLError]
+        for keys in (False, True):
+            for kind in kinds:
+                client = self.client(keys)
+                count = 0
+                is_over = False
+                while not is_over:
+                    count += 1
+                    error = kind("own")
+                    caught = None
+                    try:
+                        where = self.stop_at(count, lambda c=client: c.write(WRITE), error)
+                    except Exception as found:
+                        caught = found
+                    else:
+                        is_over = where is None
+                        self.assertTrue(is_over, f"no error came from {where}: {error!r}")
+                    if not is_over:
+                        self.assertIs(caught, error, (count, kind))
+                self.still_works(client, "all lines")
+
+    def test_an_error_of_the_program_ends_each_wait(self) -> None:
+        def find(*_: object, **__: object) -> None:
+            time.sleep(1)
+            raise OSError
+
+        def stop_with_the_error_of_a_queue(*_: object) -> None:
+            raise queue.Empty
+
+        signal.signal(signal.SIGUSR1, stop_with_the_error_of_a_queue)
+        main = threading.main_thread().ident
+        full = self.client(max_connections=1)
+        full._pool._line.append(queue.SimpleQueue())
+        by_name = lobsterdb.Client("https://db.example", MARKER, timeout=5)
+        self.addCleanup(by_name.close)
+        for client in (full, by_name):
+            with self.subTest(client), mock.patch.object(socket, "getaddrinfo", find):
+                start = time.monotonic()
+                sender = threading.Timer(0.1, signal.pthread_kill, (main, signal.SIGUSR1))
+                sender.start()
+                with self.assertRaises(queue.Empty):
+                    self.soon(client.write, WRITE)
+                self.assertLess(time.monotonic() - start, 1)
+                sender.join()
 
     def test_an_error_at_each_line_of_close_leaves_a_client_that_closes(self) -> None:
         count = 0

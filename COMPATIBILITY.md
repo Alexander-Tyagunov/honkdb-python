@@ -11,6 +11,11 @@ The client is for version 1 of the HTTP API of LobsterDB. The tests use a server
 | Python 3.14.3 | not run yet |
 | Python 3.15.2 | not run yet |
 
+## Not supported
+
+- Free-threaded Python, because the client relies on the global lock. A new client then raises a `ConfigError` with the
+  code `free_threaded`. With `PYTHON_GIL=1`, that build has the lock, but the tests did not run on it.
+
 ## Not tested
 
 - Some of the conformance cases of LobsterDB in `conformance`. The client has no way to send them, such as one with a
@@ -18,4 +23,4 @@ The client is for version 1 of the HTTP API of LobsterDB. The tests use a server
 - Linux and Windows.
 - A server of another commit of LobsterDB. An older one does not support `Lobster-Request-Check`, and the client refuses
   its answers.
-- The free-threaded build of Python, and other implementations such as PyPy.
+- Other implementations of Python, such as PyPy.

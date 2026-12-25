@@ -5,13 +5,14 @@ from __future__ import annotations
 import asyncio
 import os
 import select
+import socket
 import ssl
 import time
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from types import TracebackType
 from typing import Any, NoReturn, Self, TypeVar
 
-from . import _call, _decode, _edit, _keys, _requests
+from . import _call, _decode, _edit, _fork, _keys, _requests
 from ._http import Answer
 from ._model import (
     BackupResult,
@@ -220,7 +221,7 @@ class AsyncClient:
     ) -> Result:
         """Runs a LobsterQuery, see :meth:`lobsterdb.Client.query`."""
         return await self._run(
-            self._new_call(_requests.query(text, params, max_rows, zone), timeout)
+            self._new_call(os.getpid(), _requests.query(text, params, max_rows, zone), timeout)
         )
 
     async def write(
@@ -231,7 +232,9 @@ class AsyncClient:
         timeout: float | None = None,
     ) -> WriteResult:
         """Saves all changes in one transaction, or none, see :meth:`lobsterdb.Client.write`."""
-        return await self._run(self._new_call(_requests.write(changes, reason), timeout))
+        return await self._run(
+            self._new_call(os.getpid(), _requests.write(changes, reason), timeout)
+        )
 
     async def edit(
         self,
@@ -247,17 +250,19 @@ class AsyncClient:
 
         ``change`` is a usual function and not an async one.
         """
+        process = os.getpid()
         time_limit = self._limits.timeout if timeout is None else timeout
-        edit = _edit.Edit(collection, id, fields, change, reason, time_limit)
+        edit = _edit.Edit(process, collection, id, fields, change, reason, time_limit)
         failure: BaseException | None = None
         request = call = None
         while failure is None:
             try:
                 # The error of the function is not in the inner part. It can be of the same kind.
-                request = edit.write(await self._run(self._new_call(edit.read(), edit.left())))
+                reading = self._new_call(edit.process, edit.read(), edit.left())
+                request = edit.write(await self._run(reading))
                 if request is None:
                     return None
-                call = self._new_call(request, edit.left())
+                call = self._new_call(edit.process, request, edit.left())
                 try:
                     return await self._run(call)
                 except RecordChangedError as error:
@@ -286,11 +291,11 @@ class AsyncClient:
         self, changes: Sequence[Mapping[str, Any]], *, timeout: float | None = None
     ) -> DryRunResult:
         """Checks the changes and shows each record before and after, but saves nothing."""
-        return await self._run(self._new_call(_requests.dry_run(changes), timeout))
+        return await self._run(self._new_call(os.getpid(), _requests.dry_run(changes), timeout))
 
     async def describe(self, *, timeout: float | None = None) -> str:
         """Returns the collections, fields, links and rules as text."""
-        return await self._run(self._new_call(_requests.describe(), timeout))
+        return await self._run(self._new_call(os.getpid(), _requests.describe(), timeout))
 
     async def history(
         self,
@@ -304,7 +309,9 @@ class AsyncClient:
     ) -> HistoryPage:
         """Shows who changed what, see :meth:`lobsterdb.Client.history`."""
         return await self._run(
-            self._new_call(_requests.history(collection, id, change, before, limit), timeout)
+            self._new_call(
+                os.getpid(), _requests.history(collection, id, change, before, limit), timeout
+            )
         )
 
     async def iter_history(self, *, page_size: int = 100) -> AsyncIterator[dict[str, Any]]:
@@ -331,6 +338,7 @@ class AsyncClient:
         # No variable has the request, because an error keeps the variables of this function.
         return await self._run(
             self._new_call(
+                os.getpid(),
                 _requests.upload_file(collection, id, field, name, content, media_type), timeout
             )
         )
@@ -350,18 +358,21 @@ class AsyncClient:
         """
         if to is None:
             return await self._run(
-                self._new_call(_requests.download_file(collection, id, field), timeout)
+                self._new_call(os.getpid(), _requests.download_file(collection, id, field), timeout)
             )
         with _call.new_file(to) as start:
             return _decode.without_content(
                 await self._run(
-                    self._new_call(_requests.download_file(collection, id, field), timeout), start
+                    self._new_call(
+                        os.getpid(), _requests.download_file(collection, id, field), timeout
+                    ),
+                    start,
                 )
             )
 
     async def backup(self, *, timeout: float | None = None) -> BackupResult:
         """Makes a backup on the disk of the server. It needs a token with the role admin."""
-        return await self._run(self._new_call(_requests.backup(), timeout))
+        return await self._run(self._new_call(os.getpid(), _requests.backup(), timeout))
 
     async def health(self, *, timeout: float | None = None) -> bool:
         """Returns ``True`` when the program of the server runs. It sends no token."""
@@ -372,7 +383,7 @@ class AsyncClient:
         return await self._is_up("ready", timeout)
 
     async def _is_up(self, operation: str, timeout: float | None) -> bool:
-        call = self._new_call(_requests.is_up(operation), timeout)
+        call = self._new_call(os.getpid(), _requests.is_up(operation), timeout)
         try:
             return await self._run(call)
         except LobsterError as error:
@@ -381,8 +392,11 @@ class AsyncClient:
                 return False
             raise
 
-    def _new_call(self, request: _requests.Request[T], timeout: float | None) -> _call.Call[T]:
-        return _keys.call_for(request, timeout, self._limits, self._support)
+    def _new_call(
+        self, process: int, request: _requests.Request[T], timeout: float | None
+    ) -> _call.Call[T]:
+        """``process`` is a value from before the look at the arguments, which can take a while."""
+        return _keys.call_for(process, request, timeout, self._limits, self._support)
 
     async def _run(
         self,
@@ -407,19 +421,21 @@ class AsyncClient:
         self, call: _call.Call[T], start: Callable[[], Callable[[bytes], object]] | None
     ) -> T:
         while True:
-            error = await self._look(call)
+            error = call.copied() or await self._look(call)
             if error is not None:
                 raise error
             answer = call.answer(start() if start else None)
             error = await self._attempt(call, answer)
             # The error of the system is not active any more here. Thus it does not become the
             # context of the new one, where its variables could show the token.
-            if error is None:
-                wait = call.finish(answer)
-            elif isinstance(error, Exception) and not _call.is_foreign(error):
-                wait = call.failed(error)
-            else:
+            if error is not None and (
+                not isinstance(error, Exception) or _call.is_foreign(error)
+            ):
                 raise error
+            copied = call.copied()
+            if copied is not None:
+                raise copied
+            wait = call.finish(answer) if error is None else call.failed(error)
             if not isinstance(wait, _call.Wait):
                 return wait
             await asyncio.sleep(wait.seconds)
@@ -431,7 +447,7 @@ class AsyncClient:
             request = call.look()
             if request is not None:
                 # Without any time, this request ends at once with the usual error.
-                question = self._new_call(request, max(call.left(), 0.001))
+                question = self._new_call(call.process, request, max(call.left(), 0.001))
                 call.looked(await self._run(question))
         except BaseException as stop:
             return call.not_looked(stop, question is not None and stop is question.verdict)
@@ -486,21 +502,47 @@ class AsyncClient:
             connection.close()
         try:
             async with asyncio.timeout(self._limits.connect_timeout):
-                return await self._connect()
+                return await self._connect(call.process)
         except TimeoutError as error:
             if _call.is_foreign(error):
                 raise
         raise inner(ConnectionFailed("connect_timeout"))
 
-    async def _connect(self) -> _Connection:
+    async def _connect(self, process: int) -> _Connection:
         loop = asyncio.get_running_loop()
         endpoint = self._endpoint
-        place = endpoint.address or endpoint.host
         name = endpoint.host if self._tls else None
         _, connection = await loop.create_connection(
-            _Connection, place, endpoint.port, ssl=self._tls, server_hostname=name
+            _Connection, sock=await self._open(process), ssl=self._tls, server_hostname=name
         )
         if self._tls is None and connection.peer() != endpoint.address:
             connection.close()
             raise inner(ConfigError("invalid_url", detail="http is only for this computer"))
         return connection
+
+    async def _open(self, process: int) -> socket.socket:
+        """Opens the socket here, because ``asyncio`` shows its own one only after TLS began."""
+        loop = asyncio.get_running_loop()
+        endpoint = self._endpoint
+        kind = socket.SOCK_STREAM
+        if endpoint.address is not None:
+            flags = socket.AI_NUMERICHOST
+            found = socket.getaddrinfo(endpoint.address, endpoint.port, type=kind, flags=flags)
+        else:
+            found = await loop.getaddrinfo(endpoint.host, endpoint.port, type=kind)
+        last: OSError = OSError()
+        for family, kind, protocol, _, address in found:
+            connection = socket.socket(family, kind, protocol)
+            try:
+                connection.setblocking(False)
+                await loop.sock_connect(_fork.guard(connection, process), address)
+                return connection
+            except OSError as error:
+                connection.close()
+                if _call.is_foreign(error):
+                    raise
+                last = error
+            except BaseException:
+                connection.close()
+                raise
+        raise last

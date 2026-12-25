@@ -13,5 +13,7 @@
   from such a function becomes the cause of an `UnknownOutcomeError`.
 - `Client` uses no lock. After an error from your own function for a signal, at any moment, the next call still works.
   Such a function can also use the same client.
+- After `os.fork` during a call, only the first process goes on with it. The copy uses none of its connections.
+- A new client raises a `ConfigError` on free-threaded Python, which it does not support.
 - Before each request, the client looks at two clocks of its computer. When one of them says that the time of the call
   is over, for example after the computer slept, it sends nothing and gives a `RequestTimeout`.
