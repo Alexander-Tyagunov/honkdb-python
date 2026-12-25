@@ -30,6 +30,8 @@ ROLES = {
     "write_unknown.py": "write",
     "create_collection.py": "write",
     "files.py": "write",
+    "replace_file.py": "write",
+    "add_fields.py": "write",
     "errors.py": "read",
     "connection.py": "read",
 }
@@ -103,7 +105,8 @@ class Examples(unittest.TestCase):
     def test_the_answers_are_those_of_the_guide(self) -> None:
         server = self.serve()
         tokens = {role: server.add_token(role, role) for role in ("read", "write")}
-        for name in ("query.py", "query_async.py", "errors.py", "edit.py", "write.py"):
+        reads = ("query.py", "query_async.py", "errors.py")
+        for name in (*reads, "edit.py", "write.py", "add_fields.py"):
             with self.subTest(name):
                 output = self.run_example(name, server.url, tokens[ROLES[name]])
                 self.assertEqual(output, answer_in(GUIDE, name))
@@ -113,6 +116,8 @@ class Examples(unittest.TestCase):
         output = self.run_example("files.py", server.url, tokens["write"])
         self.assertEqual(output, answer_in(GUIDE, "files.py"))
         self.assertEqual((self.folder / "bill.txt").read_bytes(), b"24.50 EUR\n")
+        output = self.run_example("replace_file.py", server.url, tokens["write"])
+        self.assertEqual(output, answer_in(GUIDE, "replace_file.py"))
         with self.assertRaisesRegex(RuntimeError, "Nothing was written: .*file_exists"):
             self.run_example("files.py", server.url, tokens["write"])
         with self.assertRaisesRegex(RuntimeError, r"Not saved: dry_run: forbidden \(status 403\)"):
