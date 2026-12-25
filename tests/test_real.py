@@ -10,7 +10,7 @@ import unittest
 from decimal import Decimal
 
 import lobsterdb
-from support import RealServer, both
+from support import RealServer, both, idle_of
 
 COLLECTION = {
     "op": "create_collection",
@@ -174,7 +174,7 @@ class Real(unittest.TestCase):
     def test_one_connection_serves_all_operations(self, kind) -> None:
         with kind(self.server.url, self.server.token) as client:
             [id] = client.write([insert(s="a")]).inserted_ids
-            idle = getattr(client, "inner", client)._idle
+            idle = idle_of(client)
             [first] = idle
             calls = {
                 "query": lambda: client.query("things | select s"),
@@ -227,7 +227,7 @@ class Real(unittest.TestCase):
             for thread in threads:
                 thread.join()
             self.assertEqual((wrong, len(client.query("things"))), ([], 320))
-            self.assertLessEqual(len(client._idle), 4)
+            self.assertLessEqual(len(idle_of(client)), 4)
 
 
 if __name__ == "__main__":

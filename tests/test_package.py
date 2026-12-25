@@ -21,6 +21,7 @@ FILES = [
     "_http.py",
     "_keys.py",
     "_model.py",
+    "_pool.py",
     "_requests.py",
     "_settings.py",
     "_sync.py",

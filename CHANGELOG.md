@@ -11,5 +11,7 @@
 - After Ctrl+C during a write that was already sent, the `KeyboardInterrupt` has the note `write: unknown_outcome`. An
   error that your own function for a signal raises has it too, and comes to you unchanged. An error of this package
   from such a function becomes the cause of an `UnknownOutcomeError`.
+- `Client` uses no lock. After an error from your own function for a signal, at any moment, the next call still works.
+  Such a function can also use the same client.
 - Before each request, the client looks at two clocks of its computer. When one of them says that the time of the call
   is over, for example after the computer slept, it sends nothing and gives a `RequestTimeout`.

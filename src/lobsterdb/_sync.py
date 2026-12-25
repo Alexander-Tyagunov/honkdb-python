@@ -6,8 +6,8 @@ import os
 import queue
 import socket
 import ssl
-import threading
 import time
+from _thread import start_new_thread
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from types import TracebackType
 from typing import Any, NoReturn, Self, TypeVar
@@ -24,14 +24,17 @@ from ._model import (
     HistoryPage,
     LobsterError,
     RecordChangedError,
+    RequestTimeout,
     Result,
     WriteResult,
     inner,
 )
+from ._pool import Pool
 from ._settings import Endpoint, Limits, read_access, tls_context
 
 T = TypeVar("T")
 _READ = 256 << 10
+_NO_PLACE = "all connections were in use, so nothing was sent"
 
 
 def certificate_refused(error: ssl.SSLCertVerificationError) -> ConnectionFailed:
@@ -102,9 +105,9 @@ def _find(endpoint: Endpoint, end: float) -> list[Any]:
         except (OSError, UnicodeError):
             found.put(OSError())
 
-    # The question to the DNS has no time limit of its own. A daemon thread can wait for it alone,
-    # and does not keep the program alive.
-    threading.Thread(target=ask, name="lobsterdb-dns", daemon=True).start()
+    # The question to the DNS has no time limit of its own. This thread can wait for it alone, and
+    # does not keep the program alive. ``threading.Thread`` would first wait for the new thread.
+    start_new_thread(ask, ())
     try:
         answer = found.get(timeout=_left(end))
     except queue.Empty:
@@ -191,10 +194,7 @@ class Client:
         # The object gets its fields after all checks.
         self._secret, self._endpoint, self._limits = secret, endpoint, limits
         self._support = _keys.Support()
-        self._lock = threading.Lock()
-        self._places = threading.BoundedSemaphore(max_connections)
-        self._idle: list[_Connection] = []
-        self._process = os.getpid()
+        self._pools = {os.getpid(): Pool(max_connections)}
         self._is_closed = False
 
     def __repr__(self) -> str:
@@ -218,13 +218,29 @@ class Client:
 
     def close(self) -> None:
         """Closes the connections. Running operations finish first."""
-        if self._is_closed:
-            return
-        with self._lock:
-            self._is_closed = True
-            idle, self._idle = self._idle, []
-        for connection in idle:
-            connection.close()
+        self._is_closed = True
+        # A client whose address was refused has no pools.
+        for pool in list(getattr(self, "_pools", {}).values()):
+            pool.close_idle()
+
+    @property
+    def _pool(self) -> Pool:
+        """The pool of this process.
+
+        After a fork, two processes would read from one connection, and one could get the data of
+        the other. Also the places of the first process belong to threads that are not here.
+        """
+        process = os.getpid()
+        # With this method, two threads get the same new pool.
+        pool = self._pools.get(process) or self._pools.setdefault(
+            process, Pool(self._limits.max_connections)
+        )
+        if len(self._pools) > 1:
+            for other in list(self._pools):
+                old = self._pools.pop(other, None) if other != process else None
+                if old is not None:
+                    old.close_idle()
+        return pool
 
     def query(
         self,
@@ -429,29 +445,37 @@ class Client:
         call: _call.Call[T],
         start: Callable[[], Callable[[bytes], object]] | None = None,
     ) -> T:
+        # Only this call knows its place, so no other one can leave it.
+        place: queue.SimpleQueue[None] = queue.SimpleQueue()
         try:
-            return self._attempts(call, start)
+            return self._attempts(call, place, start)
         except BaseException as stop:
             # Also Ctrl+C or a cancellation, which can come at any place.
             failure = stop
         try:
+            # The error can come before the attempt leaves its place.
+            self._pool.leave(place)
             failure = call.leave(failure)
         except BaseException as stop:
             # A signal can come here too.
+            self._pool.leave(place)
             failure = call.leave(stop)
         # An error keeps the variables of its functions, so these must not have the data.
         del call, start
         raise failure
 
     def _attempts(
-        self, call: _call.Call[T], start: Callable[[], Callable[[bytes], object]] | None
+        self,
+        call: _call.Call[T],
+        place: queue.SimpleQueue[None],
+        start: Callable[[], Callable[[bytes], object]] | None,
     ) -> T:
         while True:
             error = self._look(call)
             if error is not None:
                 raise error
             answer = call.answer(start() if start else None)
-            error = self._attempt(call, answer)
+            error = self._attempt(call, place, answer)
             # The error of the system is not active any more here. Thus it does not become the
             # context of the new one, where its variables could show the token.
             if error is None:
@@ -477,52 +501,59 @@ class Client:
             return call.not_looked(stop, question is not None and stop is question.verdict)
         return None
 
-    def _attempt(self, call: _call.Call[Any], answer: Answer) -> BaseException | None:
+    def _attempt(
+        self, call: _call.Call[Any], place: queue.SimpleQueue[None], answer: Answer
+    ) -> BaseException | None:
         """Returns the error. Also Ctrl+C, so that its traceback does not have the request."""
         stop: BaseException
-        if not self._places.acquire(timeout=max(call.left(), 0)):
-            return TimeoutError()
+        pool = self._pool
         connection = None
         try:
-            connection = self._take(call)
-            request = call.request
-            secret = call.secret(self._secret if request.has_token else None)
-            head = request.head(self._endpoint.authority, answer.check)
-            call.before_send()
-            call.was_sent = True
-            connection.exchange(head, secret, request.body or b"", answer, call.end_time)
-            self._give_back(connection, call.accept(answer))
-            return None
-        except ssl.SSLCertVerificationError as error:
-            stop = error if _call.is_foreign(error) else certificate_refused(error)
-        except Exception as error:
-            stop = error
-        except BaseException as error:
-            # Ctrl+C can come at any place. The connection then has a part of an answer.
-            stop = error.with_traceback(None)
-        finally:
-            self._places.release()
-        if connection is not None:
-            connection.close()
-        return stop
-
-    def _take(self, call: _call.Call[Any]) -> _Connection:
-        with self._lock:
-            if self._is_closed:
-                raise inner(ConfigError("client_closed"))
-            if self._process != os.getpid():
-                # After a fork, two processes would read from one connection, and one could get
-                # the data of the other.
-                for connection in self._idle:
+            if not pool.enter(place, call):
+                return inner(RequestTimeout(detail=_NO_PLACE))
+            try:
+                connection = self._take(call, pool)
+                request = call.request
+                secret = call.secret(self._secret if request.has_token else None)
+                head = request.head(self._endpoint.authority, answer.check)
+                call.before_send()
+                call.was_sent = True
+                connection.exchange(head, secret, request.body or b"", answer, call.end_time)
+                can_reuse = call.accept(answer)
+                connection.used_at = time.monotonic()
+            except ssl.SSLCertVerificationError as error:
+                stop = error if _call.is_foreign(error) else certificate_refused(error)
+            except Exception as error:
+                stop = error
+            except BaseException as error:
+                # Ctrl+C can come at any place. The connection then has a part of an answer.
+                stop = error.with_traceback(None)
+            else:
+                # From here on, another thread can have the connection, so no error closes it.
+                if can_reuse:
+                    pool.idle.append(connection)
+                    # ``close`` can come at the same time, and did perhaps not see it.
+                    if self._is_closed:
+                        pool.close_idle()
+                else:
                     connection.close()
-                self._idle, self._process = [], os.getpid()
-        # A connection leaves the list alone. If one thread took them all to look for a good one,
+                return None
+            if connection is not None:
+                connection.close()
+            return stop
+        finally:
+            pool.leave(place)
+
+    def _take(self, call: _call.Call[Any], pool: Pool) -> _Connection:
+        if self._is_closed:
+            raise inner(ConfigError("client_closed"))
+        # A connection leaves the pool alone. If one thread took them all to look for a good one,
         # another thread would open more connections than the limit.
         while True:
-            with self._lock:
-                if not self._idle:
-                    break
-                connection = self._idle.pop()
+            try:
+                connection = pool.idle.pop()
+            except IndexError:
+                break
             is_new = time.monotonic() - connection.used_at < _call.IDLE_TIME
             if is_new and not call.needs_new and connection.is_quiet():
                 return connection
@@ -537,11 +568,3 @@ class Client:
         if is_late and call.left() > 0:
             raise inner(ConnectionFailed("connect_timeout"))
         raise TimeoutError
-
-    def _give_back(self, connection: _Connection, can_reuse: bool) -> None:
-        connection.used_at = time.monotonic()
-        with self._lock:
-            if can_reuse and not self._is_closed:
-                self._idle.append(connection)
-                return
-        connection.close()

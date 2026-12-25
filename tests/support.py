@@ -240,6 +240,11 @@ class Blocking:
         self._loop.close()
 
 
+def idle_of(client: Any) -> list[Any]:
+    """The connections that wait for the next request."""
+    return list(client.inner._idle if isinstance(client, Blocking) else client._pool.idle)
+
+
 def is_of_package(file: str) -> bool:
     """Is it a file of the package? The folder of the repository can have a similar name."""
     return Path(file).parent.name == "lobsterdb"

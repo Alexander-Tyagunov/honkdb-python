@@ -8,7 +8,7 @@ from collections.abc import Callable
 from typing import TypeVar
 
 from . import _clock, _requests
-from ._call import Call, Wait
+from ._call import Call, Wait, is_foreign
 from ._http import Answer
 from ._model import (
     ConfigError,
@@ -104,10 +104,11 @@ class KeyedWrite(Call[T]):
             return
         self._seconds = seconds
         try:
-            self._key = Hidden(b"Idempotency-Key: %s\r\n" % secrets.token_urlsafe(16).encode())
             self._checks = [secrets.token_hex(16) for _ in range(MAX_TRIES)]
-        except Exception:
-            self._key = None
+            self._key = Hidden(b"Idempotency-Key: %s\r\n" % secrets.token_urlsafe(16).encode())
+        except Exception as error:
+            if is_foreign(error):
+                raise
         if self._key is None:
             raise ConfigError(
                 "no_random_values",

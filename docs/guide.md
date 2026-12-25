@@ -414,6 +414,9 @@ did you mean 'price'?
 - An error of this package from such a function would look like the result of the call, for example when it writes a log
   entry with a client. When a write was already sent, you get an `UnknownOutcomeError`, and its `__cause__` is that
   error. Give such a function a client of its own.
+- The client still works after such an error. A function for a signal can also use the client that it interrupts, but it
+  can need a connection more. When all are in use, it waits until its own time is over and then gets a
+  `RequestTimeout`, and it sends nothing.
 - With asyncio, an error in a function for a signal can end the whole event loop. Then `asyncio.run` raises it, and not
   the call. A write that was already sent can be saved.
 
