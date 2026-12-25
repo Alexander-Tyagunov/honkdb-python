@@ -15,7 +15,7 @@ from itertools import pairwise
 from typing import Any, Generic, TypeVar
 
 from . import _clock, _fork
-from ._decode import request_id, server_error
+from ._decode import check, request_id, server_error
 from ._http import CHECK_FAILED, Answer
 from ._model import (
     AuthError,
@@ -228,10 +228,20 @@ class Call(Generic[T]):
 
     def _answer(self, check: str, sink: Callable[[bytes], object] | None) -> Answer:
         request = self.request
-        return Answer(request.max_answer, self._max_values, check, sink, request.is_file)
+        answer = Answer(request.max_answer, self._max_values, check, sink, request.is_file)
+        answer.end_time = self.end_time
+        return answer
+
+    def steps(self, answer: Answer) -> Iterator[None]:
+        """Checks a complete answer. Between two steps, the caller can do other work."""
+        for _ in check(answer):
+            answer.check_time()
+            yield
 
     def accept(self, answer: Answer) -> bool:
-        """Reads the value of a complete answer, before another request can get the connection.
+        """Reads the value of an answer that ``steps`` checked.
+
+        It runs before another request can get the connection.
 
         Returns ``True`` if the answer is a usual one from LobsterDB and the connection can have
         another request.

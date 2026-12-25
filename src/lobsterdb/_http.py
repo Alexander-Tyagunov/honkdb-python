@@ -7,12 +7,14 @@ ways is an error, because a wrong border between answers gives one caller the da
 from __future__ import annotations
 
 import re
+import time
 from collections.abc import Callable
 
 from ._model import ProtocolError, inner, too_large
 
 MAX_HEAD = 32 << 10
 _MAX_EARLY = 4
+_SHORT = 1 << 16
 CHECK_FAILED = "request_check_failed"
 _CHECK_DETAIL = (
     "the answer does not have the value of this request. "
@@ -78,6 +80,9 @@ class Answer:
         self.can_reuse = False
         self.is_cut = False
         self.size = 0
+        # What the check before the parser found, and the end of the call on the steady clock.
+        self.problem: str | None = None
+        self.end_time: float | None = None
         self._max, self._is_file = max_body, is_file
         self._sink = sink
         # Not a list, because very small parts would need far more memory than their bytes.
@@ -92,6 +97,14 @@ class Answer:
     @property
     def body(self) -> bytes:
         return bytes(self._body)
+
+    def check_time(self) -> None:
+        """Ends the work with an answer that needs too much time.
+
+        A short answer never does. Thus this cannot hide that a write is saved.
+        """
+        if self.size > _SHORT and self.end_time is not None and time.monotonic() >= self.end_time:
+            raise TimeoutError
 
     def feed(self, data: bytes) -> None:
         if not data:
