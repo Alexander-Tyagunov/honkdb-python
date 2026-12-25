@@ -536,7 +536,7 @@ class AsyncClient:
             try:
                 connection.setblocking(False)
                 await loop.sock_connect(_fork.guard(connection, process), address)
-                return connection
+                return _fork.guard(connection, process, is_connected=True)
             except OSError as error:
                 connection.close()
                 if _call.is_foreign(error):

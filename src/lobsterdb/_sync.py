@@ -58,6 +58,7 @@ class _Connection:
                         self._socket, server_hostname=endpoint.host, do_handshake_on_connect=False
                     ),
                     process,
+                    is_connected=True,
                 )
                 self._socket.do_handshake()
             elif self._socket.getpeername()[0] != endpoint.address:
@@ -136,7 +137,7 @@ def _connect(endpoint: Endpoint, end: float, process: int) -> socket.socket:
             _fork.guard(connection, process)
             connection.settimeout(_left(end))
             connection.connect(address)
-            return connection
+            return _fork.guard(connection, process, is_connected=True)
         except OSError as error:
             connection.close()
             if _call.is_foreign(error):

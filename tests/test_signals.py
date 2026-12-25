@@ -4,6 +4,7 @@ Each test has a time limit, because the fault that it looks for is a call that n
 """
 
 import asyncio
+import functools
 import os
 import queue
 import random
@@ -17,6 +18,7 @@ import unittest
 from unittest import mock
 
 import lobsterdb
+import programs
 from support import MARKER, OK, WRITE, Attack, answer
 
 INFO = answer({"name": "lobsterdb", "idempotency": {"seconds": 3600}})
@@ -41,6 +43,27 @@ def reply(request: bytes, _: int) -> bytes:
 
 def stop(*_: object) -> None:
     raise Stop
+
+
+def alone(test):
+    """Runs the test in a process of its own.
+
+    An error from ``settrace`` can come where no signal can. Python then keeps an older error active
+    until the process ends, and each later error would have it as its context.
+    """
+
+    @functools.wraps(test)
+    def run(self) -> None:
+        if "ALONE" in os.environ:
+            test(self)
+            return
+        folder = os.path.dirname(os.path.abspath(__file__))
+        path = os.pathsep.join([os.path.dirname(PACKAGE), folder])
+        variables = {"ALONE": "1", "PYTHONPATH": path, "PYTHONDONTWRITEBYTECODE": "1"}
+        name = f"test_signals.Signals.{test.__name__}"
+        programs.run("python", "-m", "unittest", name, variables=variables, limit=120)
+
+    return run
 
 
 @unittest.skipUnless(hasattr(signal, "setitimer"), "needs the timer of Unix")
@@ -103,6 +126,7 @@ class Signals(Attack):
             sys.settrace(before)
         return where
 
+    @alone
     def test_an_error_at_each_line_of_a_write_takes_no_place(self) -> None:
         for keys in (False, True):
             client = self.client(keys)
@@ -115,6 +139,7 @@ class Signals(Attack):
                 self.still_works(client, where)
             self.assertGreater(count, 100)
 
+    @alone
     def test_no_error_of_the_program_disappears(self) -> None:
         # The client has a rule of its own for each of these when it comes from Python itself.
         kinds = [IndexError, queue.Empty, TimeoutError, ConnectionResetError, ssl.SSLError]
@@ -162,6 +187,7 @@ class Signals(Attack):
                 self.assertLess(time.monotonic() - start, 1)
                 sender.join()
 
+    @alone
     def test_an_error_at_each_line_of_close_leaves_a_client_that_closes(self) -> None:
         count = 0
         while True:

@@ -8,7 +8,9 @@ import contextlib
 import hashlib
 import os
 import random
+import resource
 import signal
+import socket
 import sys
 import tempfile
 import threading
@@ -20,6 +22,7 @@ from unittest import mock
 
 import lobsterdb
 import test_tls
+from lobsterdb import _fork
 from support import MARKER, OK, WRITE, Attack, answer, make_certificates, result
 from test_signals import INFO, PACKAGE, SAVED
 
@@ -84,6 +87,26 @@ class Fork(Attack):
         if self.copy:
             self.assertEqual(os.waitpid(self.copy, 0)[1], 0)
         return text, other
+
+    def in_copy(self, action) -> str:
+        """Runs it in a copy of the process, and returns its value or its error."""
+        end, start = os.pipe()
+        copy = os.fork()
+        if copy == 0:
+            signal.alarm(20)
+            # The copy ends without closing its files.
+            warnings.simplefilter("ignore")
+            try:
+                text = str(action())
+            except BaseException as error:
+                text = repr(error)
+            os.write(start, text.encode()[:4000])
+            os._exit(0)
+        os.close(start)
+        with os.fdopen(end, "rb") as pipe:
+            text = pipe.read().decode()
+        self.assertEqual(os.waitpid(copy, 0)[1], 0)
+        return text
 
     def ways(self):
         """Gives the options of the server and the client: http and TLS, without and with keys."""
@@ -237,6 +260,99 @@ class Fork(Attack):
 
                 self.assertEqual(self.both(act), ("value 2", "value 0"))
             self.assertEqual((server.connections, len(self.writes(server))), (1, 2))
+
+    def own_files(self, number: int):
+        """Puts a file and then a socket of the program at a number that it closed before."""
+        os.close(number)
+        with tempfile.TemporaryFile() as file:
+            # The file can have this number already, so the test needs what it was before.
+            expected = os.fstat(file.fileno()).st_ino
+            os.dup2(file.fileno(), number)
+            yield lambda: os.fstat(number).st_ino == expected
+        with socket.create_server(("127.0.0.1", 0)) as listener:
+            os.dup2(listener.fileno(), number)
+            address = listener.getsockname()
+            yield lambda: self.is_at(number, address)
+
+    def is_at(self, number: int, address: object) -> bool:
+        with socket.socket(fileno=os.dup(number)) as found:
+            return found.getsockname() == address
+
+    def test_a_later_copy_keeps_the_files_of_the_program(self) -> None:
+        for of_server, of_client in self.ways():
+            server = self.false(lambda r, _: SAVED if is_write(r) else INFO, **of_server)
+
+            def act(is_second: bool, url=server.url, options=of_client) -> list[str]:
+                client = lobsterdb.Client(url, MARKER, **options)
+                client.write(WRITE)
+                number = client._pool.idle[0]._socket.fileno()
+
+                def look() -> list[str]:
+                    return [self.in_copy(is_there) for is_there in self.own_files(number)]
+
+                # As a daemon does it, or without a copy before.
+                return self.in_copy(look) if is_second else look()
+
+            for is_second in (True, False):
+                found = self.in_copy(lambda s=is_second, act=act: act(s))
+                self.assertEqual(found, "['True', 'True']", is_second)
+
+    def test_without_a_free_number_the_copy_closes_no_file_of_the_program(self) -> None:
+        for of_server, of_client in self.ways():
+            server = self.false(lambda r, _: SAVED if is_write(r) else INFO, **of_server)
+
+            def act(has_device: bool, url=server.url, options=of_client) -> str:
+                client = lobsterdb.Client(url, MARKER, **options)
+                client.write(WRITE)
+                connection = client._pool.idle[0]._socket
+                number = connection.fileno()
+                peer = connection.getpeername()
+                _, most = resource.getrlimit(resource.RLIMIT_NOFILE)
+                end, start = os.pipe()
+                resource.setrlimit(resource.RLIMIT_NOFILE, (64, most))
+                with contextlib.suppress(OSError):
+                    while True:
+                        os.open("/dev/null", os.O_RDONLY)
+                if not has_device:
+                    os.devnull = "/no-such-device"
+                copy = os.fork()
+                if copy == 0:
+                    signal.alarm(20)
+                    is_replaced = connection.fileno() == (number if has_device else -1)
+                    if has_device:
+                        # The number belongs to the client, so another one must become free.
+                        os.close(0)
+                    own = os.open("/dev/zero", os.O_RDONLY)
+                    client.close()
+                    is_good = is_replaced and os.read(own, 1) == bytes(1)
+                    os.write(start, b"good" if is_good else b"bad")
+                    os._exit(0)
+                self.assertEqual(os.waitpid(copy, 0)[1], 0)
+                # The first process still has its connection.
+                self.assertEqual(connection.getpeername(), peer)
+                self.assertEqual(client.write(WRITE).change, 2)
+                return os.read(end, 10).decode()
+
+            for has_device in (True, False):
+                found = self.in_copy(lambda h=has_device, act=act: act(h))
+                self.assertEqual(found, "good", has_device)
+
+    def test_a_file_without_a_device_forgets_its_number(self) -> None:
+        def act() -> bool:
+            os.devnull = "/no-such-device"
+            with tempfile.TemporaryDirectory(prefix="lobster-sdk-") as folder:
+                file = _fork.guard(open(Path(folder) / "file", "wb"), os.getpid())
+                file.write(b"part")
+                number = file.fileno()
+
+                def look() -> bool:
+                    os.dup2(1, number)
+                    file.close()
+                    return os.fstat(number).st_ino == os.fstat(1).st_ino
+
+                return self.in_copy(look) == "True"
+
+        self.assertEqual(self.in_copy(act), "True")
 
     def test_edit_ends_in_a_copy(self) -> None:
         def reply(request: bytes, _: int) -> bytes:
