@@ -469,6 +469,9 @@ class AsyncClient:
                     call.before_send()
                     call.was_sent = True
                     await connection.exchange(head, secret, request.body or b"", answer)
+                    for _ in call.steps(answer):
+                        # A long answer must not stop the other work of the program.
+                        await asyncio.sleep(0)
                     is_good = call.accept(answer) and connection.has_sent_all(answer)
                 finally:
                     # Also after a cancellation, when the rest of the answer can still arrive.

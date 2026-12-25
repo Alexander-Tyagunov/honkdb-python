@@ -547,6 +547,8 @@ class Client:
                 call.before_send()
                 call.was_sent = True
                 connection.exchange(head, secret, request.body or b"", answer, call.end_time)
+                for _ in call.steps(answer):
+                    pass
                 can_reuse = call.accept(answer)
                 connection.used_at = time.monotonic()
             except ssl.SSLCertVerificationError as error:

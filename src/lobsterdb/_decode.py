@@ -6,9 +6,10 @@ import dataclasses
 import json
 import math
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Generator, Iterator
 from decimal import Decimal
-from typing import Any, TypeVar
+from itertools import accumulate
+from typing import Any, TypeVar, cast
 
 from ._http import Answer
 from ._model import (
@@ -38,53 +39,101 @@ _CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 _STATES = ("before", "after", "record")
 # The most that LobsterDB sends: a JSON value can have 127 levels, and 4 more are around it.
 MAX_DEPTH = 131
-_NOT_STRUCTURE = bytes(byte for byte in range(256) if byte not in b'"[]{}')
-_ONE_KIND = bytes.maketrans(b"[{]}", b"(())")
-_NOT_COMMA = bytes(byte for byte in range(256) if byte not in b'",')
+# The check of an answer has steps of this size. Between them, the call looks at its time limit.
+_STEP = 1 << 16
+_UNUSED = bytes(byte for byte in range(256) if byte not in b'",[]{}')
+# As signed bytes: 1 for a list or object that begins, and -1 for one that ends.
+_LEVELS = bytes.maketrans(b"[{]}", b"\x01\x01\xff\xff")
+# Almost all answers have fewer levels.
+_USUAL_DEPTH = 8
+# The server cuts long values in its errors, so an error of LobsterDB is much shorter.
+_MAX_ERROR = 256 << 10
+# LobsterDB has no longer number, and Python needs very much time to read one.
+_MAX_DIGITS = 1000
 
 
 def _wrong(code: str | None = None, *, detail: str) -> ProtocolError:
     return inner(ProtocolError(code, detail=detail))
 
 
-def _without_texts(data: bytes, unused: bytes) -> bytes:
-    """Removes the texts and the ``unused`` bytes. ``data`` has no escapes any more."""
-    # Most texts are two quotes now. The others have a needed byte between their quotes.
-    data = data.translate(None, unused).replace(b'""', b"")
-    return re.sub(rb'"[^"]*"', b"", data) if b'"' in data else data
-
-
-def problem_of(data: bytes, max_values: int) -> str | None:
+def _steps(data: bytes, max_values: int) -> Generator[None, None, str | None]:
     """Looks at JSON before the parser does. Returns the name of a problem, or ``None``.
 
     Very small values need far more memory than their text, so their number has a limit. Each list
-    and object counts as four values. The function is fast for each kind of bytes, because no time
-    limit can stop it.
+    and object counts as four values. The parser finds a list that ends as an object.
+
+    A server can send any bytes, so the time and the memory must grow evenly with their number.
+    Thus a step counts before it keeps anything, and it keeps only the brackets outside of texts.
     """
     if b"\\" in data:
         data = data.replace(b"\\\\", b"").replace(b'\\"', b"")
-    # The first count also has the commas in texts, so it can only be too high.
-    if data.count(b",") >= max_values:
-        if _without_texts(data, _NOT_COMMA).count(b",") >= max_values:
+    max_containers = max(max_values // 4, 1)
+    commas = begins = ends = 0
+    brackets = bytearray()
+    # The quote of a text that goes on in the next step.
+    quote = b""
+    for at in range(0, len(data), _STEP):
+        if at:
+            yield
+        # Most texts are two quotes now. The others have a needed byte between their quotes.
+        part = (quote + data[at : at + _STEP].translate(None, _UNUSED)).replace(b'""', b"")
+        quote = b""
+        if b'"' in part:
+            if part.count(b'"') % 2:
+                quote = b'"'
+                part = part[: part.rindex(quote)]
+            part = re.sub(rb'"[^"]*"', b"", part)
+        commas += part.count(b",")
+        if commas >= max_values:
             return "values"
-    data = _without_texts(data, _NOT_STRUCTURE)
-    if data.count(b"[") + data.count(b"{") > max(max_values // 4, 1):
-        return "containers"
-    # The parser finds a list that ends as an object. Here, both are one kind, so that each round
-    # removes one level and not two.
-    data = data.translate(_ONE_KIND)
-    for _ in range(MAX_DEPTH):
-        size = len(data)
-        data = data.replace(b"()", b"")
-        if len(data) == size:
-            break
-    if b"()" in data:
-        return "depth"
-    return "form" if data else None
+        begins += part.count(b"[") + part.count(b"{")
+        if begins > max_containers:
+            return "containers"
+        ends += part.count(b"]") + part.count(b"}")
+        if ends > begins:
+            return "form"
+        brackets += part.translate(_LEVELS, b",")
+    if quote or begins != ends:
+        return "form"
+    return (yield from _depth_steps(bytes(brackets)))
+
+
+def _depth_steps(data: bytes) -> Generator[None, None, str | None]:
+    """Looks at the levels. ``data`` has only the bytes of ``_LEVELS``."""
+    # This is the fast way for usual answers. Each round removes the innermost level.
+    for _ in range(_USUAL_DEPTH):
+        data = data.replace(b"\x01\xff", b"")
+        if not data:
+            return None
+    level = deepest = 0
+    for at in range(0, len(data), _STEP):
+        if at:
+            yield
+        levels = list(accumulate(memoryview(data)[at : at + _STEP].cast("b"), initial=level))
+        if min(levels) < 0:
+            return "form"
+        level, deepest = levels[-1], max(deepest, max(levels))
+    return "depth" if deepest + _USUAL_DEPTH > MAX_DEPTH else None
+
+
+def problem_of(data: bytes, max_values: int) -> str | None:
+    """Does all steps at once."""
+    steps = _steps(data, max_values)
+    while True:
+        try:
+            next(steps)
+        except StopIteration as end:
+            return cast(str | None, end.value)
 
 
 def _refuse(_: str) -> Any:
     raise ValueError
+
+
+def _whole(text: str) -> int:
+    if len(text.lstrip("-")) > _MAX_DIGITS:
+        raise ValueError
+    return int(text)
 
 
 class _Repeated(dict[str, Any]):
@@ -92,15 +141,13 @@ class _Repeated(dict[str, Any]):
 
 
 def _has_repeat(value: Any, place: Place, is_free: Callable[[Place], bool]) -> bool:
-    if is_free(place):
+    if type(value) is _Repeated and not is_free(place):
+        return True
+    parts = value.items() if isinstance(value, dict) else enumerate(value)
+    inner_ones = [(at, part) for at, part in parts if isinstance(part, list | dict)]
+    if not inner_ones or is_free(place):
         return False
-    if isinstance(value, dict):
-        return type(value) is _Repeated or any(
-            _has_repeat(part, (*place, name), is_free) for name, part in value.items()
-        )
-    return type(value) is list and any(
-        _has_repeat(part, (*place, at), is_free) for at, part in enumerate(value)
-    )
+    return any(_has_repeat(part, (*place, at), is_free) for at, part in inner_ones)
 
 
 def _nothing(_value: Any, _place: Place) -> bool:
@@ -108,6 +155,10 @@ def _nothing(_value: Any, _place: Place) -> bool:
 
 
 def read_json(data: bytes, max_values: int, is_free: IsFree = _nothing) -> Any:
+    return _parse(data, max_values, problem_of(data, max_values), is_free)
+
+
+def _parse(data: bytes, max_values: int, problem: str | None, is_free: IsFree) -> Any:
     """Reads JSON. A number with a fraction becomes a ``Decimal``, which has all its digits.
 
     A name can be in an object only once, except where ``is_free(value, place)`` is true.
@@ -122,12 +173,12 @@ def read_json(data: bytes, max_values: int, is_free: IsFree = _nothing) -> Any:
         is_repeated = True
         return _Repeated(value)
 
-    problem = problem_of(data, max_values)
     if problem is None:
         try:
             value = json.loads(
                 data.decode("utf-8"),
                 parse_float=Decimal,
+                parse_int=_whole,
                 parse_constant=_refuse,
                 object_pairs_hook=new_object,
             )
@@ -148,11 +199,23 @@ def read_json(data: bytes, max_values: int, is_free: IsFree = _nothing) -> Any:
     raise _wrong(detail="the answer is not valid JSON")
 
 
+def _is_json(answer: Answer) -> bool:
+    kind = answer.headers.get(b"content-type", b"").split(b";")[0].strip().lower()
+    return kind == b"application/json" and (answer.status == 200 or answer.size <= _MAX_ERROR)
+
+
+def check(answer: Answer) -> Iterator[None]:
+    """Looks at the JSON of an answer in steps. A short answer has only one, without a stop."""
+    if _is_json(answer):
+        answer.problem = yield from _steps(answer.body, answer.max_values)
+
+
 def _object(answer: Answer, is_free: IsFree = _nothing) -> dict[str, Any]:
     """Reads the object of an answer. ``is_free`` finds the values of the user."""
-    kind = answer.headers.get(b"content-type", b"").split(b";")[0].strip().lower()
-    is_json = kind == b"application/json"
-    value = read_json(answer.body, answer.max_values, is_free) if is_json else None
+    value = None
+    if _is_json(answer):
+        value = _parse(answer.body, answer.max_values, answer.problem, is_free)
+        answer.check_time()
     if type(value) is not dict:
         raise _wrong(detail="the answer is not a JSON object")
     return value
@@ -205,6 +268,7 @@ def result(answer: Answer) -> Result:
         convert = _converter(kind)
         if convert is not None:
             _convert(rows, at, convert)
+            answer.check_time()
     source = _get(body, "stats", dict)
     stats = Stats(
         rows=_get(source, "rows", int),
@@ -293,14 +357,18 @@ def _types(body: dict[str, Any]) -> Types:
     return types
 
 
-def _typed(entries: list[dict[str, Any]], types: Types, collection: str | None = None) -> None:
+def _typed(
+    answer: Answer, entries: list[dict[str, Any]], types: Types, collection: str | None = None
+) -> None:
     """Gives the values in the records their types. A value without a type stays as it is.
 
     An entry of the history of one record does not repeat its ``collection``.
     """
     is_wrong = False
     try:
-        for entry in entries:
+        for at, entry in enumerate(entries):
+            if at % 1000 == 999:
+                answer.check_time()
             if "id" in entry:
                 entry["id"] = _to_id(entry["id"])
             name = entry.get("collection", collection)
@@ -337,7 +405,7 @@ def write(answer: Answer) -> WriteResult:
         raise _wrong(detail="the answer does not say that the data is saved")
     is_replayed = answer.headers.get(b"lobster-replayed") == b"yes"
     types, defaults = _types(body), _list_of(body, "defaults", dict, [])
-    _typed(defaults, types)
+    _typed(answer, defaults, types)
     return WriteResult(
         inserted_ids=_ids(body, is_replayed),
         change=_get(body, "change", int) if "change" in body else None,
@@ -354,7 +422,7 @@ def dry_run(answer: Answer) -> DryRunResult:
     if body.get("dry_run") is not True or body.get("committed") is not False:
         raise _wrong(detail="the answer is not the one of a dry run")
     types, records = _types(body), _list_of(body, "records", dict)
-    _typed(records, types)
+    _typed(answer, records, types)
     return DryRunResult(
         types=types,
         records=records,
@@ -367,7 +435,7 @@ def history(answer: Answer, collection: str | None = None) -> HistoryPage:
     body = _object(answer, lambda all_, place: _is_json_in_record(all_, place, collection))
     name = "states" if "states" in body else "changes"
     types, entries = _types(body), _list_of(body, name, dict)
-    _typed(entries, types, collection)
+    _typed(answer, entries, types, collection)
     return HistoryPage(types=types, entries=entries, more=_get(body, "more", int))
 
 

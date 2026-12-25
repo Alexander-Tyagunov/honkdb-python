@@ -23,3 +23,8 @@
   the `reason` of the `UnknownOutcomeError`.
 - An answer can have 131 levels of lists and objects, which is the most that LobsterDB sends. Before, the client
   refused an answer with a very deep value in a `json` field.
+- The check of an answer before the parser needs time and memory that grow evenly with the size of the answer, for any
+  bytes. The time limit of the call also ends this check, and `AsyncClient` does other work between its steps.
+- A whole number in an answer can have 1,000 digits, as in LobsterDB.
+- The client reads the code and the message of an error only when the answer has at most 256 KiB. The errors of
+  LobsterDB are much shorter.
