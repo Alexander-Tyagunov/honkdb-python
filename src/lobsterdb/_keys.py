@@ -8,7 +8,8 @@ from collections.abc import Callable
 from typing import TypeVar
 
 from . import _clock, _requests
-from ._call import Call, Wait, is_foreign
+from ._call import SAVED, Call, Wait, is_foreign
+from ._decode import request_id, server_error
 from ._http import Answer
 from ._model import (
     ConfigError,
@@ -16,6 +17,7 @@ from ._model import (
     Hidden,
     LobsterError,
     ProtocolError,
+    SavedAnswerUnavailableError,
     UnknownOutcomeError,
 )
 from ._settings import Limits
@@ -138,10 +140,28 @@ class KeyedWrite(Call[T]):
         return is_old or here.wall < self._first.wall or super().is_late()
 
     def finish(self, answer: Answer) -> T | Wait:
-        # An error of a later try says nothing about the first one.
+        saved = self._saved(answer)
+        if saved is not None:
+            raise self.end(saved)
+        # Any other error of a later try says nothing about the first one.
         if self._lost is not None and answer.status != 200:
             raise self.end(self._lost)
         return super().finish(answer)
+
+    def _saved(self, answer: Answer) -> SavedAnswerUnavailableError | None:
+        """Does the server say that an earlier try saved the write? It knows it only by the key."""
+        if self._key is None or answer.status != 409:
+            return None
+        code, message = server_error(answer)
+        if code != SAVED or b"lobster-api-version" not in answer.headers:
+            return None
+        return SavedAnswerUnavailableError(
+            operation=self.request.operation,
+            status=answer.status,
+            detail="the write is saved, but its answer cannot be shown. Do not send it again",
+            request_id=request_id(answer),
+            server=message,
+        )
 
     def failed(self, source: Exception) -> Wait:
         if not self.was_sent:

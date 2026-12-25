@@ -268,6 +268,75 @@ saved
 - `db.info().schema_changes` has the operations of this kind that the server knows. It is empty for an older server,
   which refuses `add_fields` with the code `invalid_request` and saves nothing.
 
+### Rename a field or a collection
+
+`rename_field` and `rename_collection` are operations for `write` and `dry_run`. No record changes. The server writes
+the new name into links, unique groups and saved rules. **This example renames the field of the example above.** It
+saves only when you add the word `save`:
+
+```python
+import os
+import sys
+
+import lobsterdb
+
+change = {"op": "rename_field", "collection": "customers", "field": "language", "to": "speaks"}
+with lobsterdb.Client("http://127.0.0.1:7600", os.environ["LOBSTER_TOKEN"]) as db:
+    try:
+        tried = db.dry_run([change])
+        if not tried.renamed:
+            raise SystemExit("The server does not tell the new name: ask a person")
+        for one in tried.renamed:
+            print(one.field, "becomes", one.to, "in", one.collection)
+            print("changed rules:", one.rules_changed, "and links:", one.links_changed)
+        # Texts for a person: what keeps the old name, and which versions cannot open the file.
+        print(*filter(None, (tried.outside, tried.older_versions)), sep="\n")
+        if sys.argv[1:] == ["save"]:
+            db.write([change], reason="a better name")
+            print("saved")
+        else:
+            print("Nothing is saved yet. To save it, add the word save")
+    except lobsterdb.UnknownOutcomeError:
+        raise SystemExit("Saved or not: look before you send it again") from None
+    except lobsterdb.LobsterError as error:
+        raise SystemExit(f"Not saved: {error}") from None
+```
+
+```text
+language becomes speaks in customers
+changed rules: 0 and links: 0
+names outside the database do not change: ...
+this is the first rename or removal of a field or collection in the file. ...
+Nothing is saved yet. To save it, add the word save
+```
+
+For a collection:
+
+```json
+{"op": "rename_collection", "collection": "customers", "to": "clients"}
+```
+
+- **Show `outside` to a person before you save.** Programs, saved queries and exports outside of the database keep the
+  old name. A request with the old name then fails with the code `unknown_name`, also a query with `as of`.
+- **`older_versions` is there when older versions of LobsterDB cannot open the file after this change.** It comes with
+  the first rename in a file. Make a backup before it if you perhaps need such a version again.
+- There is no undo of a rename. Send a second one with the names the other way round.
+- `renamed` has one entry for each new name, in the dry run and after the write. `rules_changed` and `links_changed` are
+  numbers. Only a token with the role `admin` gets the names in `rules`. `roles_not_changed` has the roles that keep
+  their old text, because their rule does not work: a person must look at them. `None` means "not told" for each list,
+  and `renamed` is `None` after a lost answer that the server repeats.
+- The file keeps the old names. Another field or collection cannot get one, and the code is then `name_retired`. An
+  admin can permit it with `reuse_names`, a list of these names in the operation. A program that still uses the old name
+  would then read and write other data. The client never adds this member and refuses an empty list, and a program or an
+  agent must not add it without a person. The dry run has the text `reuse_risk` for this person.
+- When the rename changes a role, a trigger or a scheduled action, only a token with the role `admin` can do it. Others
+  get an `AuthError` with the code `owner_only`, and nothing is saved.
+- `roles_changed` of a dry run names the roles that could show something else after the change, for an admin.
+
+**Undo and purge.** After an `undo` of a change that also changed the schema, `schema_kept` is `True`: the records have
+their earlier values, and for example a new field stays. After `purge` or `remove_history`, `note` has a text with the
+next steps, because copies of the database still have the data. Show it to the person who erases the data.
+
 ### Compare the old values yourself
 
 An `update` or a `delete` in `write` can have `expected`: the values that you read before. When one of them is different
@@ -341,6 +410,8 @@ token = os.environ["LOBSTER_TOKEN"]
 with lobsterdb.Client("http://127.0.0.1:7600", token, write_keys=True) as db:
     try:
         saved = db.write(changes)
+    except lobsterdb.SavedAnswerUnavailableError:
+        raise SystemExit("Saved, but without an answer: do not send it again") from None
     except lobsterdb.UnknownOutcomeError:
         raise SystemExit("Saved or not: look before you send it again") from None
     print("saved, and the answer came again" if saved.replayed else "saved")
@@ -356,7 +427,12 @@ not with a slow server: when the time is over, you get an `UnknownOutcomeError`.
 is no new try.
 
 - **After an `UnknownOutcomeError`, look at the data first.** A new call has a new key, so the server saves it again.
-  After a lost answer, each end that is not a success is this error.
+  After a lost answer, each other end that is not a success is this error.
+- **A `SavedAnswerUnavailableError` means that the write is saved.** Do not send it again. An earlier try saved it, and
+  since then the token lost a right that the answer needs. Without its complete role, the token cannot ask about keys
+  any more, and you get an `UnknownOutcomeError`. The error comes only with keys, and it is no `UnknownOutcomeError` and
+  no `RequestError`. Look for it before you catch each `LobsterError` as "not saved". `edit` ends with it too, and does
+  not run your function again.
 - `replayed` is `True` when an earlier try had already saved the changes. The answer then has no `defaults` and no
   `triggers`, and `defaults_complete` is `False`. An entry of `inserted_ids` can be `None`, which means that the server
   gives no id for this record. The record is saved.
@@ -488,6 +564,7 @@ Each error of the client is a `LobsterError`.
 | `ServerError` | the server failed. For a write, this is only a full disk | no |
 | `ProtocolError` | the answer is not one of this API, not one to this request, or too large | no |
 | `UnknownOutcomeError` | a write was sent, and there is no clear answer, or one with a code that the client does not know | **yes** |
+| `SavedAnswerUnavailableError` | an earlier try of the write is saved, but the server cannot show its answer. Do not send it again | **it is saved** |
 
 ```python
 import os

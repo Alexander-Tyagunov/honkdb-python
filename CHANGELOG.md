@@ -35,6 +35,13 @@
   `file_hash_mismatch`. `sha256` is in the result, and in the value of a `file` field.
 - `upload_file` takes `expected`, a SHA-256 or `NO_FILE`, and then replaces only this file.
 - `info` returns the version of the server and what it can do.
+- `write` and `dry_run` take the operations `rename_field` and `rename_collection`. The results have `renamed`, and a
+  dry run has the texts `outside`, `older_versions` and `reuse_risk` for a person, and `roles_changed`. The client
+  refuses a `reuse_names` without a name.
+- `schema_kept` tells that an undo left the schema as it is. `note` has the next steps after `purge` or
+  `remove_history`.
+- `SavedAnswerUnavailableError` is a new error. The write is saved, but the server cannot show its answer. It comes only
+  with `write_keys`.
 - The results have the members of an answer that the client does not read in `other`.
 - After `write`, `edit`, `upload_file` or `backup`, an error with a code that the client does not know is an
   `UnknownOutcomeError`, with the code in `reason`.
