@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime
 import inspect
+import itertools
 import json
 import re
 import unittest
@@ -12,7 +13,7 @@ from pathlib import Path
 
 import lobsterdb
 import programs
-from lobsterdb import Param, _requests
+from lobsterdb import Param, _call, _requests
 from support import MARKER, REQUEST_ID, WRITE, Attack, answer, both, result
 
 STATS = {"rows": 1, "truncated": False}
@@ -187,6 +188,7 @@ class Contract(Attack):
         calls = {
             "query": (lambda c: c.query("things"), 3),
             "describe": (lambda c: c.describe(), 3),
+            "info": (lambda c: c.info(), 3),
             "history": (lambda c: c.history(), 3),
             "download": (lambda c: c.download_file("a", 1, "f"), 3),
             "write": (lambda c: c.write(WRITE), 1),
@@ -366,6 +368,15 @@ class Contract(Attack):
             with kind(self.false(answer(dry | {"types": wrong})).url, MARKER) as client:
                 self.fails(lobsterdb.ProtocolError, lambda c=client: c.dry_run(WRITE))
 
+    def test_the_client_knows_each_code_of_the_contract(self) -> None:
+        source = (programs.PACKAGE / "conformance/openapi.yaml").read_text()
+        lines = source.partition("x-known-codes:\n")[2].splitlines()
+        lists = [re.fullmatch(r' +"[0-9]{3}": \[(.*)\]', line) for line in lines]
+        lists = [found[1].split(", ") for found in itertools.takewhile(bool, lists)]
+        codes = list(itertools.chain(*lists))
+        self.assertGreater(len(codes), 30)
+        self.assertEqual(_call._KNOWN, set(codes))
+
     def test_only_the_reads_of_the_contract_are_sent_again(self) -> None:
         source = programs.PACKAGE / "conformance/openapi.yaml"
         contract = {}
@@ -386,6 +397,7 @@ class Contract(Attack):
             "upload_file": _requests.upload_file("a", 1, "f", "n", b"", None),
             "download_file": _requests.download_file("a", 1, "f"),
             "describe": _requests.describe(),
+            "info": _requests.info(),
             "backup": _requests.backup(),
             "is_up": _requests.is_up("health"),
             "key_time": _requests.key_time("write"),

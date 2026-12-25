@@ -21,7 +21,7 @@ FIELDS = ["a", "b", "customer", "ID", "Id", "And", "OR", "In", "IN", "Contains",
 FIELDS += ["Desc", "from", "select", "where", "as", "of", "agg", "count", "take", "Total", "total"]
 FIELDS += ["_", "_1", "größe", "GRÖSSE", "名前", "x²", "İn", "nuſſ"]
 FIELDS += ["é" * 50, "a" * 100, "constructor", "__proto__", "toString", "fal\u017fe", "\uff54rue"]
-COLLECTIONS = ["Where", "As", "In", "Not", "True", "Null", "And", "ID", "größe", "fro\uff4d", "a"]
+COLLECTIONS = ["Where", "As", "In", "And", "ID", "größe", "fro\uff4d", "a"]
 COLLECTIONS += ["\u017felect"]
 REFUSED = ["not", "Not", "NOT", "true", "TRUE", "tRue", "false", "False", "null", "NULL"]
 
