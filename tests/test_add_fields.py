@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import itertools
 import json
 import pickle
 import unittest
@@ -23,6 +24,10 @@ ADDED = {"collection": "orders", "field": "note", "filled": 0}
 
 def refusal(status: int, code: str) -> bytes:
     return answer({"error": {"code": code, "message": MARKER}}, status)
+
+
+def is_read(request: bytes) -> bool:
+    return request.startswith((b"GET ", b"POST /v1/query "))
 
 
 class AddFields(Attack):
@@ -232,21 +237,63 @@ class Unknown(Attack):
 
     @both
     def test_an_unknown_code_of_a_write(self, kind) -> None:
-        for status, code in ((409, "name_retired"), (409, "saved_answer_unavailable")):
-            server = self.false(refusal(status, code))
+        read = result([["1", "5"]], "int", "int", columns=["id", "n"])
+        info = answer({"version": "9", "idempotency": {"seconds": 3600}})
+        calls = {
+            "write": lambda c: c.write([NOTE]),
+            "upload": lambda c: c.upload_file("a", 1, "f", name="n", content=b""),
+            "edit": lambda c: c.edit("things", 1, ["n"], lambda _: runs.append(1) or {"n": 6}),
+        }
+        errors = [(status, "new_code") for status in (400, 401, 403, 408, 409, 413, 422, 429)]
+        errors += [(500, "new_code"), (503, "new_code"), (507, "new_code"), (409, "name_retired")]
+        for (status, code), has_keys in itertools.product(errors, (False, True)):
+            for name, call in calls.items():
+
+                def reply(request: bytes, _: int, bad=refusal(status, code)) -> bytes:
+                    if b" /v1/query " in request:
+                        return answer(read)
+                    return info if request.startswith(b"GET") else bad
+
+                runs: list[int] = []
+                server = self.false(reply)
+                with (
+                    self.subTest(name, status=status, has_keys=has_keys),
+                    kind(server.url, MARKER, write_keys=has_keys) as client,
+                ):
+                    error = self.fails(
+                        lobsterdb.UnknownOutcomeError, lambda c=client, call=call: call(c)
+                    )
+                    self.assertEqual((error.reason, error.status), (code, status))
+                    self.assertIn("does not know the code, so the write can be saved", str(error))
+                    self.assertEqual(error.server_message().message, MARKER)
+                    self.assertEqual(pickle.loads(pickle.dumps(error)).reason, code)
+                    # No write goes out again, and the function of edit runs one time.
+                    writes = [one for one in server.requests if not is_read(one)]
+                    self.assertEqual((len(writes), len(runs)), (1, name == "edit"))
+
+    @both
+    def test_an_error_of_a_write_that_does_not_say_enough(self, kind) -> None:
+        for status in (400, 401, 403, 404, 408, 409, 413, 429, 500, 503, 507):
+            for code in ({}, {"code": 5}, {"code": "New Code"}, {"code": "internal"}):
+                body = answer({"error": {"message": "x"} | code}, status)
+                server = self.false(body)
+                with self.subTest(status, code=code), kind(server.url, MARKER) as client:
+                    error = self.fails(
+                        lobsterdb.UnknownOutcomeError, lambda c=client: c.write([NOTE])
+                    )
+                    self.assertEqual(error.status, status)
+                    self.assertNotIn("does not know", str(error))
+                self.assertEqual(len(server.requests), 1)
+
+    @both
+    def test_an_unknown_code_without_a_write(self, kind) -> None:
+        for call in (lambda c: c.query("things"), lambda c: c.dry_run([NOTE])):
+            server = self.false(refusal(409, "name_retired"))
             with kind(server.url, MARKER) as client:
-                error = self.fails(lobsterdb.RequestError, lambda c=client: c.write([NOTE]))
+                error = self.fails(lobsterdb.RequestError, lambda c=client, call=call: call(c))
                 self.assertIs(type(error), lobsterdb.RequestError)
-                self.assertEqual((error.code, error.status), (code, status))
-                self.assertIn("does not know the code", str(error))
-                self.assertNotIn("saved.", str(error))
-                self.assertEqual(error.server_message().message, MARKER)
-            self.assertEqual(len(server.requests), 1)
-        # A known code needs no such text.
-        server = self.false(refusal(409, "not_unique"))
-        with kind(server.url, MARKER) as client:
-            error = self.fails(lobsterdb.RequestError, lambda: client.write([NOTE]))
-            self.assertIsNone(error.detail)
+                self.assertEqual(error.code, "name_retired")
+                self.assertIsNone(error.detail)
 
     @both
     def test_an_unknown_code_after_a_lost_answer(self, kind) -> None:

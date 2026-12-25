@@ -36,4 +36,5 @@
 - `upload_file` takes `expected`, a SHA-256 or `NO_FILE`, and then replaces only this file.
 - `info` returns the version of the server and what it can do.
 - The results have the members of an answer that the client does not read in `other`.
-- After a refused write with a code that the client does not know, the text of the error says so.
+- After a write, an error with a code that the client does not know is an `UnknownOutcomeError`, with the code in
+  `reason`.

@@ -11,11 +11,15 @@ change = {
 with lobsterdb.Client("http://127.0.0.1:7600", os.environ["LOBSTER_TOKEN"]) as db:
     try:
         tried = db.dry_run([change])
-        if tried.added_fields is None:
-            raise SystemExit("The server does not tell the new fields")
+        if not tried.added_fields:
+            raise SystemExit("The server does not tell the new fields: ask a person")
         for added in tried.added_fields:
             print(added.field, "gets a value in", added.filled, "records")
-            if added.visible_to_roles or added.writable_by_roles:
+            # Each is a list of names, or True or False, or None when the server does not tell it.
+            roles = (added.visible_to_roles, added.writable_by_roles)
+            if None in roles:
+                raise SystemExit("The server does not tell the roles: ask a person")
+            if any(roles):
                 raise SystemExit("Roles of the database could use the field: ask a person")
         db.write([change], reason="the language of a customer")
     except lobsterdb.UnknownOutcomeError:

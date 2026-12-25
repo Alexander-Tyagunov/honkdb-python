@@ -229,11 +229,15 @@ change = {
 with lobsterdb.Client("http://127.0.0.1:7600", os.environ["LOBSTER_TOKEN"]) as db:
     try:
         tried = db.dry_run([change])
-        if tried.added_fields is None:
-            raise SystemExit("The server does not tell the new fields")
+        if not tried.added_fields:
+            raise SystemExit("The server does not tell the new fields: ask a person")
         for added in tried.added_fields:
             print(added.field, "gets a value in", added.filled, "records")
-            if added.visible_to_roles or added.writable_by_roles:
+            # Each is a list of names, or True or False, or None when the server does not tell it.
+            roles = (added.visible_to_roles, added.writable_by_roles)
+            if None in roles:
+                raise SystemExit("The server does not tell the roles: ask a person")
+            if any(roles):
                 raise SystemExit("Roles of the database could use the field: ask a person")
         db.write([change], reason="the language of a customer")
     except lobsterdb.UnknownOutcomeError:
@@ -477,13 +481,13 @@ Each error of the client is a `LobsterError`.
 | `ConnectionFailed` | there is no connection, or it broke during a read | no |
 | `RequestTimeout` | there was no answer in time | no |
 | `AuthError` | the token is not valid, or its role does not permit the call | no |
-| `RequestError` | the server refused the request | no, except with a code that the client does not know |
+| `RequestError` | the server refused the request | no |
 | `RecordChangedError` | another program changed the record, so an `expected` value is not right any more | no |
 | `RolesCanUseError` | a role of the database could use a new field, and a person must decide. It is also a `RequestError` | no |
 | `BusyError` | the server is busy, or the token sent too many requests | no |
 | `ServerError` | the server failed. For a write, this is only a full disk | no |
 | `ProtocolError` | the answer is not one of this API, not one to this request, or too large | no |
-| `UnknownOutcomeError` | a write was sent, and there is no clear answer | **yes** |
+| `UnknownOutcomeError` | a write was sent, and there is no clear answer, or one with a code that the client does not know | **yes** |
 
 ```python
 import os
@@ -516,9 +520,10 @@ did you mean 'price'?
 
 - The text of an error has the operation, the code and the status. It has no value of the server, no address and no
   token. `error.code` is for programs, and `error.request_id` finds the request in the log of the server.
-- A later server can refuse a write with a code that the client does not know. The text of the error then says so, and
-  `error.code` has the code. Read `error.server_message()` before you send the write again. After a lost answer, such a
-  code is an `UnknownOutcomeError`, like each other error.
+- A later server can answer a write with a code that the client does not know. That is an `UnknownOutcomeError`, because
+  the client cannot tell if the write is saved. `error.reason` has the code, and the client does not send the write
+  again. Look at the data, and read `error.server_message()`, before you send it again. A read or a dry run saves
+  nothing, so such a code is there a `RequestError`, or the class of its status.
 - **`error.server_message()` can have data.** Do not write it to a log, and do not show it to other people.
 - After Ctrl+C or a cancelled task, a write that was already sent can be saved too. The `KeyboardInterrupt` or the
   `CancelledError` then has the note `write: unknown_outcome`, or `edit: unknown_outcome`, in `__notes__`. The client

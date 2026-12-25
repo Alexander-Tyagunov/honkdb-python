@@ -13,7 +13,7 @@ import unittest
 from pathlib import Path
 
 import programs
-from support import FalseServer, RealServer, make_certificates
+from support import MARKER, FalseServer, RealServer, answer, make_certificates
 
 EXAMPLES = programs.PACKAGE / "examples"
 README = (programs.PACKAGE / "README.md").read_text(encoding="utf-8")
@@ -122,6 +122,44 @@ class Examples(unittest.TestCase):
             self.run_example("files.py", server.url, tokens["write"])
         with self.assertRaisesRegex(RuntimeError, r"Not saved: dry_run: forbidden \(status 403\)"):
             self.run_example("write.py", server.url, tokens["read"])
+
+    def test_new_fields_need_a_person(self) -> None:
+        added = {"collection": "customers", "field": "language", "filled": 2}
+        roles = ("visible_to_roles", "writable_by_roles")
+        tried = {"committed": False, "dry_run": True, "records": [], "more": 0}
+        cases = [({"added_fields": []}, "new fields"), ({}, "new fields")]
+        cases += [({"added_fields": [added]}, "tell the roles")]
+        for one, other, problem in (
+            ([], [], None),
+            (False, False, None),
+            (["own"], [], "could use"),
+            ([], ["own"], "could use"),
+            (True, False, "could use"),
+            (False, True, "could use"),
+            (None, [], "tell the roles"),
+            ([], None, "tell the roles"),
+            (None, ["own"], "tell the roles"),
+        ):
+            told = dict(zip(roles, (one, other), strict=True))
+            told = {name: value for name, value in told.items() if value is not None}
+            cases.append(({"added_fields": [added | told]}, problem))
+        for members, problem in cases:
+
+            def reply(request: bytes, _: int, members=members) -> bytes:
+                if b'"dry_run":true' in request:
+                    return answer(tried | members)
+                return answer({"committed": True, "inserted_ids": []} | members)
+
+            server = FalseServer(reply)
+            self.addCleanup(server.close)
+            with self.subTest(members):
+                if problem is None:
+                    output = self.run_example("add_fields.py", server.url, MARKER)
+                    self.assertTrue(output.endswith("saved"))
+                else:
+                    with self.assertRaisesRegex(RuntimeError, f"{problem}.*: ask a person"):
+                        self.run_example("add_fields.py", server.url, MARKER)
+                self.assertEqual(len(server.requests), 2 if problem is None else 1)
 
     def test_a_write_without_an_answer(self) -> None:
         server = self.serve()

@@ -187,11 +187,7 @@ class AuthError(LobsterError):
 
 
 class RequestError(LobsterError):
-    """The server refused the request. With a code of the contract, nothing was saved.
-
-    A later server can have a code that this package does not know. The text of the error then says
-    so. Read :meth:`server_message` before you send such a write again.
-    """
+    """The server refused the request. Nothing was saved."""
 
     default_code = "request_refused"
 
@@ -239,14 +235,16 @@ class ProtocolError(LobsterError):
 class UnknownOutcomeError(LobsterError):
     """A write was sent, and nobody knows if the server saved it.
 
-    Read the data before you send the write again. ``reason`` is the code of the problem.
+    Read the data before you send the write again. ``reason`` is the code of the problem. It can
+    also be a code of a later server that this package does not know.
     """
 
     default_code = "unknown_outcome"
 
     @property
     def reason(self) -> str | None:
-        return self.detail
+        # A sentence for the reader can follow the code.
+        return self.detail.partition(".")[0] if self.detail else None
 
 
 def _others() -> Any:

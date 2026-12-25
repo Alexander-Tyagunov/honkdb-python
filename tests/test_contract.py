@@ -145,7 +145,7 @@ class Contract(Attack):
             (409, "not_unique"): lobsterdb.RequestError,
             (413, "request_too_large"): lobsterdb.RequestError,
             (421, "wrong_host"): lobsterdb.RequestError,
-            (422, "a_code_of_the_future"): lobsterdb.RequestError,
+            (422, "check_failed"): lobsterdb.RequestError,
             (429, "rate_limited"): lobsterdb.BusyError,
             (503, "busy"): lobsterdb.BusyError,
             (507, "disk_full"): lobsterdb.ServerError,
@@ -375,7 +375,9 @@ class Contract(Attack):
         lists = [found[1].split(", ") for found in itertools.takewhile(bool, lists)]
         codes = list(itertools.chain(*lists))
         self.assertGreater(len(codes), 30)
-        self.assertEqual(_call._KNOWN, set(codes))
+        self.assertEqual(_call._NOT_SAVED | _call._OPEN, set(codes))
+        # The contract promises for all others that nothing was saved.
+        self.assertEqual(set(codes) - _call._NOT_SAVED, {"internal"})
 
     def test_only_the_reads_of_the_contract_are_sent_again(self) -> None:
         source = programs.PACKAGE / "conformance/openapi.yaml"
