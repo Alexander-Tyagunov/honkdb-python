@@ -9,8 +9,9 @@
 - `write_keys` is a new option, and it is off without a value. The client then sends a write again after a lost answer,
   with the same key, and the server saves it one time. `replayed` in the result tells that the answer came again.
 - After Ctrl+C during a write that was already sent, the `KeyboardInterrupt` has the note `write: unknown_outcome`. An
-  error that your own function for a signal raises has it too, and comes to you unchanged. An error of this package
-  from such a function becomes the cause of an `UnknownOutcomeError`.
+  error that your own function for a signal raises has it too. A `ValueError` or a `TypeError` from it can become an
+  error of this package, as the guide describes. An error of this package from such a function becomes the cause of an
+  `UnknownOutcomeError`.
 - `Client` uses no lock. After an error from your own function for a signal, at any moment, the next call still works.
   Such a function can also use the same client.
 - After `os.fork` during a call, only the first process goes on with it. The copy uses none of its connections.
