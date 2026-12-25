@@ -192,7 +192,7 @@ def write(
         operation,
         "POST",
         "/v1/write",
-        _decode.write,
+        functools.partial(_decode.write, adds_fields=_adds_fields(body)),
         _json_body(operation, body),
         changes_data=True,
         can_retry=False,
@@ -206,7 +206,7 @@ def dry_run(changes: Sequence[Mapping[str, Any]]) -> Request[DryRunResult]:
         "dry_run",
         "POST",
         "/v1/write",
-        _decode.dry_run,
+        functools.partial(_decode.dry_run, adds_fields=_adds_fields(body)),
         _json_body("dry_run", body),
         # It saves nothing, but it goes to the address for writes. Only a read is sent again.
         can_retry=False,
@@ -249,7 +249,7 @@ def upload_file(
     name: str,
     content: bytes,
     media_type: str | None,
-    expected: str | NoFile | Missing,
+    expected: str | NoFile | Missing = Missing.MISSING,
 ) -> Request[int | None]:
     data, size = None, 0
     if isinstance(content, bytes | bytearray | memoryview):
@@ -453,6 +453,11 @@ def _problem_of_fields(change: object) -> str | None:
             "nothing, leave fill out"
         )
     return None
+
+
+def _adds_fields(body: dict[str, Any]) -> bool:
+    changes = body["changes"]
+    return any(isinstance(one, dict) and one.get("op") == "add_fields" for one in changes)
 
 
 def _changes(

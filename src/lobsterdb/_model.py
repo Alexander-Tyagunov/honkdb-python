@@ -345,8 +345,8 @@ class WriteResult:
     """``True`` when an earlier try of this call had already saved the changes. The server then
     repeats its answer, without the values in ``defaults`` and ``triggers``."""
     added_fields: list[AddedField] | None = field(default_factory=list)
-    """The new fields. It is ``None`` when the server repeats an earlier answer, because it does not
-    tell them again."""
+    """The new fields. It is ``None`` when the server does not tell them, as when it repeats an
+    earlier answer. ``None`` does not mean that there is no new field."""
     second_links: list[SecondLink] | None = field(default_factory=list)
     """Warnings about new links. It is ``None`` in the same case."""
     other: Mapping[str, Any] = _others()
@@ -366,8 +366,9 @@ class DryRunResult:
     more: int
     """The number of changed records that are not in ``records``."""
     triggers: list[dict[str, Any]] = field(repr=False)
-    added_fields: list[AddedField] = field(default_factory=list)
-    second_links: list[SecondLink] = field(default_factory=list)
+    added_fields: list[AddedField] | None = field(default_factory=list)
+    """The new fields, or ``None`` when the server does not tell them."""
+    second_links: list[SecondLink] | None = field(default_factory=list)
     other: Mapping[str, Any] = _others()
     """The members of the answer that this version does not read, as the server wrote them."""
 

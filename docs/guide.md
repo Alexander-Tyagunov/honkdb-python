@@ -229,6 +229,8 @@ change = {
 with lobsterdb.Client("http://127.0.0.1:7600", os.environ["LOBSTER_TOKEN"]) as db:
     try:
         tried = db.dry_run([change])
+        if tried.added_fields is None:
+            raise SystemExit("The server does not tell the new fields")
         for added in tried.added_fields:
             print(added.field, "gets a value in", added.filled, "records")
             if added.visible_to_roles or added.writable_by_roles:
@@ -257,8 +259,8 @@ saved
   The client never adds it, and a program or an agent must not add it without a person.
 - `second_links` is a warning. The collection has two links to the same collection now, so a query with `has(orders)`
   must name one of them. `use` has the right text, such as `has(orders.customer)`. Change your saved queries.
-- After a lost answer that the server repeats, `added_fields` and `second_links` are `None`. The fields are saved, but
-  the server does not tell them again.
+- `added_fields` and `second_links` are `None` when the server does not tell them, for example after a lost answer that
+  it repeats. `None` does not mean that no field was added. Look at the columns of the collection then.
 - `db.info().schema_changes` has the operations of this kind that the server knows. It is empty for an older server,
   which refuses `add_fields` with the code `invalid_request` and saves nothing.
 

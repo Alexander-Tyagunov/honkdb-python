@@ -93,6 +93,24 @@ class AddFields(Attack):
         self.assertEqual(len(relay.requests), 1)
 
     @both
+    def test_new_fields_that_the_server_does_not_tell(self, kind) -> None:
+        link = {"collection": "a", "field": "b", "target": "c", "use": "d"}
+        links = [lobsterdb.SecondLink("a", "b", "c", "d")]
+        for body, call in ((SAVED, "write"), (TRIED, "dry_run")):
+            for change, members, added, second in (
+                (NOTE, {}, None, None),
+                (NOTE, {"second_links": [link]}, None, links),
+                (NOTE, {"added_fields": [ADDED]}, 1, []),
+                (NOTE, {"added_fields": []}, 0, []),
+                ({"op": "undo", "change": 1}, {}, 0, []),
+            ):
+                server = self.false(answer(body | members))
+                with kind(server.url, MARKER) as client:
+                    got = getattr(client, call)([{"op": "keep_history"}, change])
+                count = None if got.added_fields is None else len(got.added_fields)
+                self.assertEqual((count, got.second_links), (added, second))
+
+    @both
     def test_the_three_answers_about_roles(self, kind) -> None:
         cases: list[tuple[dict[str, Any], Any]] = [
             ({"visible_to_roles": ["a", "b"]}, ["a", "b"]),

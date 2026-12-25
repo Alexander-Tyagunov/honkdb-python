@@ -11,6 +11,8 @@ change = {
 with lobsterdb.Client("http://127.0.0.1:7600", os.environ["LOBSTER_TOKEN"]) as db:
     try:
         tried = db.dry_run([change])
+        if tried.added_fields is None:
+            raise SystemExit("The server does not tell the new fields")
         for added in tried.added_fields:
             print(added.field, "gets a value in", added.filled, "records")
             if added.visible_to_roles or added.writable_by_roles:

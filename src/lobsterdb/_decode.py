@@ -474,13 +474,26 @@ def _second_links(body: dict[str, Any]) -> list[SecondLink]:
     ]
 
 
-def write(answer: Answer) -> WriteResult:
+def _new_fields(
+    body: dict[str, Any], is_told: bool
+) -> tuple[list[AddedField] | None, list[SecondLink] | None]:
+    """Reads the new fields. A member that the server should have sent and did not is ``None``."""
+    is_told = is_told or "added_fields" in body
+    return (
+        _added_fields(body) if is_told else None,
+        _second_links(body) if is_told or "second_links" in body else None,
+    )
+
+
+def write(answer: Answer, adds_fields: bool = False) -> WriteResult:
     body = _object(answer, _is_json_in_record)
     if body.get("committed") is not True:
         raise _wrong(detail="the answer does not say that the data is saved")
     is_replayed = answer.headers.get(b"lobster-replayed") == b"yes"
     types, defaults = _types(body), _list_of(body, "defaults", dict, [])
     _typed(answer, defaults, types)
+    # A repeated answer does not have them, also when the write added some.
+    added_fields, second_links = _new_fields(body, not (is_replayed or adds_fields))
     return WriteResult(
         inserted_ids=_ids(body, is_replayed),
         change=_get(body, "change", int) if "change" in body else None,
@@ -489,26 +502,26 @@ def write(answer: Answer) -> WriteResult:
         defaults_complete=_get(body, "defaults_complete", bool, True),
         triggers=_list_of(body, "triggers", dict, []),
         replayed=is_replayed,
-        # A repeated answer does not have them, also when the write added some.
-        added_fields=None if is_replayed and "added_fields" not in body else _added_fields(body),
-        second_links=None if is_replayed and "second_links" not in body else _second_links(body),
+        added_fields=added_fields,
+        second_links=second_links,
         other=_others(body, "committed", "inserted_ids", "change", *_BOTH, *_ONLY_WRITE),
     )
 
 
-def dry_run(answer: Answer) -> DryRunResult:
+def dry_run(answer: Answer, adds_fields: bool = False) -> DryRunResult:
     body = _object(answer, _is_json_in_record)
     if body.get("dry_run") is not True or body.get("committed") is not False:
         raise _wrong(detail="the answer is not the one of a dry run")
     types, records = _types(body), _list_of(body, "records", dict)
     _typed(answer, records, types)
+    added_fields, second_links = _new_fields(body, not adds_fields)
     return DryRunResult(
         types=types,
         records=records,
         more=_get(body, "more", int),
         triggers=_list_of(body, "triggers", dict, []),
-        added_fields=_added_fields(body),
-        second_links=_second_links(body),
+        added_fields=added_fields,
+        second_links=second_links,
         other=_others(body, "committed", "dry_run", "records", "more", *_BOTH),
     )
 
