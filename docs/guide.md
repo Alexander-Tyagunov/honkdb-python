@@ -60,14 +60,14 @@ import lobsterdb
 async def main() -> None:
     async with lobsterdb.AsyncClient("http://127.0.0.1:7600", os.environ["LOBSTER_TOKEN"]) as db:
         try:
-            products, orders = await asyncio.gather(
+            products, customers = await asyncio.gather(
                 db.query("products | agg count()"),
-                db.query("orders | where status = $status | agg count()", {"status": "paid"}),
+                db.query("customers | where country = $country | agg count()", {"country": "DE"}),
             )
         except lobsterdb.LobsterError as error:
             raise SystemExit(f"No answer: {error}") from None
         print(products.rows[0][0], "products")
-        print(orders.rows[0][0], "paid orders")
+        print(customers.rows[0][0], "customers in Germany")
 
 
 asyncio.run(main())
@@ -75,7 +75,7 @@ asyncio.run(main())
 
 ```text
 500 products
-7825 paid orders
+923 customers in Germany
 ```
 
 ## Values
@@ -209,6 +209,9 @@ An `update` or a `delete` in `write` can have `expected`: the values that you re
 now, the server saves nothing of the whole call, and you get a `RecordChangedError`. The client does not send the write
 again. Read the record again, and decide then.
 
+The client refuses an `expected` that is `None`, `{}` or not a dictionary, and sends nothing. Leave it out for a write
+that compares nothing. In `expected`, a field with `None` means that the field is still empty.
+
 ```json
 {"op": "update", "collection": "bills", "id": 7, "expected": {"status": "sent"}, "record": {"status": "paid"}}
 ```
@@ -218,8 +221,8 @@ language has no quotes for a name. You can still change such a field with an `up
 
 ### When the answer is lost
 
-After an `UnknownOutcomeError`, the changes can be saved or not. **The client never sends a write again.** Give each
-write its own `reason`, and look for it in the history:
+After an `UnknownOutcomeError`, the changes can be saved or not. The client sends each write one time, or again only
+with a [key](#send-a-write-again-with-a-key). Give each write its own `reason`, and look for it in the history:
 
 ```python
 import itertools
@@ -253,6 +256,58 @@ with a unique value, such as the number of an order. The server then refuses the
 `not_unique`. A token with a [role of the
 database](https://github.com/Alexander-Tyagunov/LobsterDB/blob/main/docs/server.md#tokens) cannot read the history, so
 look for such a value with a query.
+
+### Send a write again with a key
+
+With `write_keys=True`, each `write` and each run of `edit` has a random key. When the answer is lost, the client sends
+the same bytes with the same key again, and the server saves them one time. The option is off when you do not set it.
+
+**Turn keys on only if the server's clock is kept right automatically.** If the server's clock jumps forward, a repeated
+write can be saved twice.
+
+```python
+import os
+
+import lobsterdb
+
+changes = [{"op": "insert", "collection": "products", "record": {"name": "Lamp"}}]
+token = os.environ["LOBSTER_TOKEN"]
+with lobsterdb.Client("http://127.0.0.1:7600", token, write_keys=True) as db:
+    try:
+        saved = db.write(changes)
+    except lobsterdb.UnknownOutcomeError:
+        raise SystemExit("Saved or not: look before you send it again") from None
+    print("saved, and the answer came again" if saved.replayed else "saved")
+```
+
+```text
+saved
+```
+
+The client sends the write again when the connection broke, or when the answer does not have the value of the request,
+such as a 502 of a proxy. There are at most 3 tries in the time of the call. This helps with a broken connection, and
+not with a slow server: when the time is over, you get an `UnknownOutcomeError`. After Ctrl+C or a cancelled task, there
+is no new try.
+
+- **After an `UnknownOutcomeError`, look at the data first.** A new call has a new key, so the server saves it again.
+  After a lost answer, each end that is not a success is this error.
+- `replayed` is `True` when an earlier try had already saved the changes. The answer then has no `defaults` and no
+  `triggers`, and `defaults_complete` is `False`. An entry of `inserted_ids` can be `None`, which means that the server
+  gives no id for this record. The record is saved.
+- Before the first write, the client asks the server with one more request if it knows keys, and keeps the answer for 10
+  minutes. It asks again before it repeats a write. Without support, it sends the write one time and without a key. When
+  the question fails, the write is not sent, and you get the error of the question.
+- All servers behind one address must be one LobsterDB, and not copies. A database from a backup, or from an export and
+  an import, does not have the keys of later writes. A repeated write can then be saved a second time.
+- The server keeps 200,000 keys of one token, which is about 47 writes in a second over 70 minutes. More writes get a
+  `BusyError`, and nothing is saved. Put several changes into one `write`.
+- **LobsterDB 0.1.0 cannot open the database after the first write with a key.** Make a backup before it if you perhaps
+  need that version again.
+- If the server is replaced with a version without keys and back during one call, a write can be saved twice.
+- The client repeats no write when the clock of its computer went back, or after half of the time for which the server
+  knows the key.
+- A write that already left the client can arrive late, for example after the computer slept. Use `edit` or
+  [`expected`](#compare-the-old-values-yourself), so that it cannot replace newer data.
 
 ## Files
 
@@ -351,7 +406,27 @@ did you mean 'price'?
 - The text of an error has the operation, the code and the status. It has no value of the server, no address and no
   token. `error.code` is for programs, and `error.request_id` finds the request in the log of the server.
 - **`error.server_message()` can have data.** Do not write it to a log, and do not show it to other people.
-- After Ctrl+C or a cancelled task, a write that was already sent can be saved too.
+- After Ctrl+C or a cancelled task, a write that was already sent can be saved too. The `KeyboardInterrupt` or the
+  `CancelledError` then has the note `write: unknown_outcome`, or `edit: unknown_outcome`, in `__notes__`. The client
+  starts no new try.
+- The same is true when your own function for a signal raises an error during a call. You get that error, with the same
+  note.
+- Two kinds of errors from such a function can look like an error of the client. A `ValueError` or a `TypeError` can
+  become a `ConfigError` while the client checks the arguments, and nothing was sent. A `ValueError` can become an
+  `UnknownOutcomeError` while the client reads the answer. For a time limit of your own, raise a `TimeoutError` or an
+  error of your own class.
+- An error of this package from such a function would look like the result of the call, for example when it writes a log
+  entry with a client. When a write was already sent, you get an `UnknownOutcomeError`, and its `__cause__` is that
+  error. Give such a function a client of its own.
+- The client still works after such an error. A function for a signal can also use the client that it interrupts, but it
+  can need a connection more. When all are in use, it waits until its own time is over and then gets a
+  `RequestTimeout`, and it sends nothing.
+- When the process is copied with `os.fork` during a call, only the first process goes on with the call. In the copy, it
+  ends with a `ConfigError` with the code `other_process`, or with an `UnknownOutcomeError` when a write was already
+  sent. New calls work in the copy with connections of their own. An `AsyncClient` belongs to one event loop, so the
+  copy needs a new one.
+- With asyncio, an error in a function for a signal can end the whole event loop. Then `asyncio.run` raises it, and not
+  the call. A write that was already sent can be saved.
 
 ### What a log or another tool can see
 
@@ -418,7 +493,8 @@ compares it before it uses the status, a header or the body of the answer. When 
 two times, the client closes the connection. It sends a read one more time, on a new connection. If that fails too:
 
 - a read gives a `ProtocolError` with the code `request_check_failed`;
-- a write gives an `UnknownOutcomeError`, because the server can have saved it. The client does not send it again.
+- a write gives an `UnknownOutcomeError`, because the server can have saved it. The client sends it again only
+  with a [key](#send-a-write-again-with-a-key).
 
 **The server must support this header.** With an older one, each call fails like this. An answer that a proxy makes
 itself, for example with the status 502, has no value either, so the error does not show its status or its text.
@@ -439,10 +515,14 @@ The value does not prove who the server is. Only `https` does.
 | Values in an answer | 2,000,000, or `max_values` |
 | Lists and objects inside of each other, in an answer | 128 levels |
 
+Before each request, the client looks at two clocks of its computer. When one of them says that the time of the call is
+over, for example after the computer slept, it sends nothing. A clock that went back does not change the time of a call.
+
 After a broken connection, or when the server is busy, the client sends a read again: at most two times, or `retries`
 times, and never after the end of `timeout`. Other rules hold for these calls:
 
-- `write`, `dry_run`, `upload_file` and `backup` are never sent again.
+- `dry_run`, `upload_file` and `backup` are never sent again. `write` is sent again only with a
+  [key](#send-a-write-again-with-a-key), and `retries` does not change its 3 tries.
 - `health` and `ready` are sent one more time at most, and only when the connection broke after the request went out, or
   when the answer is one to another request. A busy server, or one that is not there, gives `False` at once.
 

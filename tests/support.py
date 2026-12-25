@@ -42,19 +42,30 @@ class RealServer:
         self.token = self.add_token("admin", "admin")
         if tls:
             arguments += ("--tls-cert", str(tls / "cert.pem"), "--tls-key", str(tls / "key.pem"))
+        self._arguments = arguments
+        self.log: list[str] = []
+        self._start(listen)
+
+    def _start(self, listen: str) -> None:
         self._process = programs.start(
-            *("lobster", "serve", self.db, "--listen", listen, *arguments), stderr=programs.PIPE
+            *("lobster", "serve", self.db, "--listen", listen, *self._arguments),
+            stderr=programs.PIPE,
         )
         assert self._process.stderr
         found = re.search(r"https?://[0-9.:\[\]]+", self._process.stderr.readline())
         assert found
         self.url = found[0]
         self.port = int(self.url.rsplit(":", 1)[1])
-        self.log: list[str] = []
         self._reader = threading.Thread(
             target=lambda: self.log.extend(self._process.stderr), daemon=True
         )
         self._reader.start()
+
+    def restart(self) -> None:
+        """Ends the program without a warning, as a crash does, and starts it at its address."""
+        self._process.kill()
+        self._end()
+        self._start(f"127.0.0.1:{self.port}")
 
     def command(self, *arguments: object) -> str:
         return programs.run("lobster", *arguments)
@@ -64,10 +75,13 @@ class RealServer:
 
     def close(self) -> None:
         self._process.terminate()
+        self._end()
+        self._folder.cleanup()
+
+    def _end(self) -> None:
         self._process.wait(40)
         self._reader.join()
         self._process.stderr.close()
-        self._folder.cleanup()
 
 
 def with_check(data: bytes, value: bytes) -> bytes:
@@ -226,6 +240,11 @@ class Blocking:
         self._loop.close()
 
 
+def idle_of(client: Any) -> list[Any]:
+    """The connections that wait for the next request."""
+    return list(client.inner._idle if isinstance(client, Blocking) else client._pool.idle)
+
+
 def is_of_package(file: str) -> bool:
     """Is it a file of the package? The folder of the repository can have a similar name."""
     return Path(file).parent.name == "lobsterdb"
@@ -339,4 +358,9 @@ class Attack(unittest.TestCase):
                 kinds = Answer | Request | socket.socket
                 self.assertFalse([k for k, v in frame.f_locals.items() if isinstance(v, kinds)])
         self.assertIsNone(error.__context__)
-        self.assertIsNone(error.__cause__)
+        if "error_in_program" in str(error):
+            # The cause is an error of the program itself, which has no variable of this call.
+            self.assertIsNone(error.__cause__.__traceback__)
+            self.assertNotIn(MARKER, repr(error.__cause__) + repr(vars(error.__cause__)))
+        else:
+            self.assertIsNone(error.__cause__)

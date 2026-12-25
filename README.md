@@ -106,8 +106,9 @@ with lobsterdb.Client("http://127.0.0.1:7600", os.environ["LOBSTER_TOKEN"]) as d
 the new product has the id 501
 ```
 
-The client never sends a write again. After an `UnknownOutcomeError`, the changes can be saved or not. The
-[guide](docs/guide.md#when-the-answer-is-lost) shows how to find out.
+The client sends each write one time. After an `UnknownOutcomeError`, the changes can be saved or not. The
+[guide](docs/guide.md#when-the-answer-is-lost) shows how to find out, and how the client can [send a write again with a
+key](docs/guide.md#send-a-write-again-with-a-key).
 
 ## Security
 

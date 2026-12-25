@@ -12,7 +12,8 @@ from pathlib import Path
 from unittest import mock
 
 import lobsterdb
-from support import MARKER, OK, WRITE, Attack, RealServer, both, make_certificates
+from lobsterdb import _clock, _sync
+from support import MARKER, OK, WRITE, Attack, RealServer, answer, both, make_certificates
 
 
 class Tls(Attack):
@@ -107,6 +108,56 @@ class Tls(Attack):
             with kind(server.url, MARKER) as client:
                 self.fails(lobsterdb.ConnectionFailed, lambda: client.query("things"))
             self.assertEqual(server.requests, [])
+
+    @both
+    def test_a_repeat_looks_at_the_clocks_after_the_handshake(self, kind) -> None:
+        info = answer({"name": "lobsterdb", "idempotency": {"seconds": 3600}})
+        saved = answer({"committed": True, "inserted_ids": [], "change": 2})
+        now, connect, connect_async = (
+            _clock.now,
+            _sync._Connection.__init__,
+            lobsterdb.AsyncClient._connect,
+        )
+        for clock in (None, "wall", "steady"):
+            writes = []
+            opened = []
+
+            def reply(request: bytes, _: int, writes=writes) -> bytes | None:
+                if b"/v1/info" in request:
+                    return info
+                writes.append(request)
+                return None if len(writes) == 1 else saved
+
+            def moved(clock=clock, opened=opened) -> _clock.Moment:
+                here = now()
+                # The third connection is the one of the repeat. The key is good for much longer.
+                is_late = clock is not None and len(opened) == 3
+                return here._replace(**{clock: getattr(here, clock) + 61}) if is_late else here
+
+            def after(self, *arguments, opened=opened) -> None:
+                connect(self, *arguments)
+                opened.append(1)
+
+            async def after_async(self, *arguments, opened=opened) -> object:
+                found = await connect_async(self, *arguments)
+                opened.append(1)
+                return found
+
+            server = self.false(reply, context=self.context("good"))
+            options = {"ca": self.folder / "ca.pem", "write_keys": True, "timeout": 60}
+            with (
+                self.subTest(clock=clock),
+                mock.patch.object(_clock, "now", moved),
+                mock.patch.object(_sync._Connection, "__init__", after),
+                mock.patch.object(lobsterdb.AsyncClient, "_connect", after_async),
+                kind(server.url, MARKER, **options) as client,
+            ):
+                if clock is None:
+                    self.assertEqual(client.write(WRITE).change, 2)
+                else:
+                    self.fails(lobsterdb.UnknownOutcomeError, lambda c=client: c.write(WRITE))
+                self.assertEqual(len(opened), 3)
+                self.assertEqual(len(writes), 2 if clock is None else 1)
 
     @both
     def test_plain_http_to_a_tls_server_and_back(self, kind) -> None:

@@ -388,6 +388,7 @@ class Contract(Attack):
             "describe": _requests.describe(),
             "backup": _requests.backup(),
             "is_up": _requests.is_up("health"),
+            "key_time": _requests.key_time("write"),
         }
         # A new operation must come into this list.
         makers = {

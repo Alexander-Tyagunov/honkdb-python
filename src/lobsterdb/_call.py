@@ -8,10 +8,13 @@ import random
 import re
 import secrets
 import time
+import traceback
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from itertools import pairwise
 from typing import Any, Generic, TypeVar
 
+from . import _clock, _fork
 from ._decode import request_id, server_error
 from ._http import CHECK_FAILED, Answer
 from ._model import (
@@ -19,6 +22,7 @@ from ._model import (
     BusyError,
     ConfigError,
     ConnectionFailed,
+    Hidden,
     LobsterError,
     ProtocolError,
     RecordChangedError,
@@ -26,15 +30,19 @@ from ._model import (
     RequestTimeout,
     ServerError,
     UnknownOutcomeError,
+    inner,
 )
 from ._requests import Request
 from ._settings import Limits, check_time
 
 T = TypeVar("T")
+E = TypeVar("E", bound=LobsterError)
 
 # The server closes an idle connection after 10 s.
 IDLE_TIME = 5.0
 _MAX_WAIT = 10.0
+# The reason of an unknown outcome after an error that does not come from the call.
+OUTSIDE = "error_in_program"
 # For a look at the server, these errors mean "no".
 NOT_UP = (BusyError, ConnectionFailed, RequestTimeout)
 
@@ -82,6 +90,26 @@ def _says_not_saved(answer: Answer) -> bool:
     return is_refused or (answer.status, code) in ((503, "busy"), (507, "disk_full"))
 
 
+def is_of_program(error: BaseException) -> bool:
+    """Does the error come from a function of the program that runs after a signal?
+
+    Such a function can raise any error, also one that looks like an error of the connection.
+    Python gives it the frame that it interrupts, and no other function gets the frame of its
+    caller.
+    """
+    frames = [frame for frame, _ in traceback.walk_tb(error.__traceback__)]
+    for caller, frame in pairwise(frames):
+        for value in list(frame.f_locals.values()):
+            if value is caller or (type(value) is tuple and any(one is caller for one in value)):
+                return True
+    return False
+
+
+def is_foreign(error: BaseException) -> bool:
+    """Does the error come from outside of this call? An error of this package needs its mark."""
+    return not error._is_inner if isinstance(error, LobsterError) else is_of_program(error)
+
+
 @dataclass(frozen=True, slots=True)
 class Wait:
     """Tells the client to try again after this time."""
@@ -92,10 +120,14 @@ class Wait:
 class Call(Generic[T]):
     """One operation with all its attempts. It decides if there is another one."""
 
-    def __init__(self, request: Request[T], timeout: float | None, limits: Limits) -> None:
-        self.request = request
+    def __init__(
+        self, process: int, request: Request[T], timeout: float | None, limits: Limits
+    ) -> None:
+        self.process, self.request = process, request
         usual = limits.file_timeout if request.is_file else limits.timeout
-        self.end = time.monotonic() + (usual if timeout is None else check_time(timeout))
+        self.time_limit = usual if timeout is None else check_time(timeout)
+        self._start = _clock.now()
+        self.end_time = time.monotonic() + self.time_limit
         self.was_sent = False
         # After an answer to another request, the next attempt opens a connection of its own.
         self.needs_new = False
@@ -105,18 +137,96 @@ class Call(Generic[T]):
         self._max_values = limits.max_values
         self._can_reuse = limits.reuse_connections
         self._value: T
+        # The error that this call decided on. Any other one comes from outside.
+        self.verdict: LobsterError | None = None
+        self._left: BaseException | None = None
 
     @property
     def is_unknown(self) -> bool:
         """Did a write go out, so that only an answer can say if it is saved?"""
         return self.request.changes_data and self.was_sent
 
+    @property
+    def is_copied(self) -> bool:
+        """Is this the copy of the process in which the call began?"""
+        return os.getpid() != self.process
+
+    def copied(self) -> LobsterError | None:
+        """Returns the error that ends the call in a copy of the process.
+
+        The other process has the connection and goes on. With both, a write could go out twice.
+        """
+        if not self.is_copied:
+            return None
+        error = ConfigError(
+            "other_process", operation=self.request.operation, detail=_fork.DETAIL
+        )
+        return self.end(self.unknown(error) if self.is_unknown else error)
+
+    def end(self, error: E) -> E:
+        """Makes this error the one that the call decided on."""
+        self.verdict = error
+        return error
+
+    def leave(self, stop: BaseException) -> BaseException:
+        """Returns the error for the caller. Each error of the call must go through this function.
+
+        While a write is open, an error of this package from outside, such as one of another
+        client, would say that nothing is saved. So the caller gets another error with this cause.
+        """
+        if stop is self._left:
+            return stop
+        stop = stop.with_traceback(None)
+        if isinstance(stop, LobsterError):
+            stop._is_inner = False
+            if self.is_unknown and stop is not self.verdict:
+                error = UnknownOutcomeError(operation=self.request.operation, detail=OUTSIDE)
+                error.__cause__ = stop
+                stop = error
+        elif self.is_unknown:
+            stop.add_note(f"{self.request.operation}: {UnknownOutcomeError.default_code}")
+        self._left = stop
+        return stop
+
     def left(self) -> float:
-        return self.end - time.monotonic()
+        return self.end_time - time.monotonic()
+
+    def look(self) -> Request[int | None] | None:
+        """Returns a request that must go out before the next attempt, or ``None``."""
+        return None
+
+    def looked(self, seconds: int | None) -> None:
+        """Takes the answer to this request."""
+
+    def not_looked(self, stop: BaseException, is_verdict: bool) -> BaseException | None:
+        """Takes an error. Returns the one for the caller, or ``None``.
+
+        ``is_verdict`` tells if the request decided on it, and that it is not one from outside.
+        """
+        return stop
+
+    def secret(self, token: Hidden | None) -> Hidden | None:
+        """Returns the lines of the head that no error and no variable shows."""
+        return token
+
+    def before_send(self) -> None:
+        """Comes directly before the first byte goes out. An error stops the attempt."""
+        if self.is_copied:
+            raise OSError
+        if self.is_late():
+            is_edit = self.request.operation == "edit"
+            detail = f"nothing was {'saved' if is_edit else 'sent'}"
+            raise inner(RequestTimeout(detail=None if self.was_sent else detail))
+
+    def is_late(self) -> bool:
+        """Looks at both clocks. A computer that slept must not send an old request."""
+        return _clock.passed(self._start) >= self.time_limit
 
     def answer(self, sink: Callable[[bytes], object] | None = None) -> Answer:
         # A new value for each attempt. Thus a late answer to the last one does not fit either.
-        check = secrets.token_hex(16)
+        return self._answer(secrets.token_hex(16), sink)
+
+    def _answer(self, check: str, sink: Callable[[bytes], object] | None) -> Answer:
         return Answer(self.request.max_answer, self._max_values, check, sink)
 
     def accept(self, answer: Answer) -> bool:
@@ -139,13 +249,13 @@ class Call(Generic[T]):
             return self._value
         error = _refusal(self.request, answer)
         if self.request.changes_data and not _says_not_saved(answer):
-            raise self._unknown(error)
+            raise self.end(self.unknown(error))
         if answer.status not in (429, 503) or self.request.is_look:
-            raise error
+            raise self.end(error)
         return self._wait(error, answer.headers.get(b"retry-after"))
 
-    def failed(self, source: Exception) -> Wait:
-        """Returns the time until the next attempt, or raises an error."""
+    def known(self, source: Exception) -> LobsterError:
+        """Returns the error as one of this package, with the name of the operation."""
         if isinstance(source, LobsterError):
             error = source
         elif not isinstance(source, OSError):
@@ -157,22 +267,27 @@ class Call(Generic[T]):
             # The text of the system can have an address, so only the name of the error stays.
             error = kind(detail=type(source).__name__)
         error.operation = self.request.operation
+        return error
+
+    def failed(self, source: Exception) -> Wait:
+        """Returns the time until the next attempt, or raises an error."""
+        error = self.known(source)
         if self.is_unknown:
-            raise self._unknown(error)
+            raise self.end(self.unknown(error))
         if error.code == CHECK_FAILED and not self.needs_new:
             self.needs_new = True
             return self._wait(error, None)
         if not isinstance(error, ConnectionFailed) or error.code == "certificate_refused":
-            raise error
+            raise self.end(error)
         if self.request.is_look:
             # The server can close an idle connection at any time. Thus only a request that went out
             # gets another attempt, and not one that found no server.
             if not self.was_sent:
-                raise error
+                raise self.end(error)
             self.needs_new = True
         return self._wait(error, None)
 
-    def _unknown(self, error: LobsterError) -> UnknownOutcomeError:
+    def unknown(self, error: LobsterError) -> UnknownOutcomeError:
         return UnknownOutcomeError(
             operation=self.request.operation,
             status=error.status,
@@ -183,13 +298,13 @@ class Call(Generic[T]):
 
     def _wait(self, error: LobsterError, retry_after: bytes | None) -> Wait:
         if self._count >= self._retries:
-            raise error
+            raise self.end(error)
         wait = random.uniform(0, 0.1 * 2**self._count)
         if retry_after is not None and re.fullmatch(rb"[0-9]{1,6}", retry_after):
             # All waiting clients get the same number, so each adds its own part.
             wait += int(retry_after)
         if wait > _MAX_WAIT or wait >= self.left():
-            raise error
+            raise self.end(error)
         self._count += 1
         return Wait(wait)
 
@@ -201,12 +316,15 @@ def new_file(to: str | os.PathLike[str]) -> Iterator[Callable[[], Callable[[byte
     An existing file or link is an error. The value starts the file again for each attempt.
     """
     code = None
+    process = os.getpid()
     try:
         # One time, so that the file that goes away after an error is this one.
         to = os.fspath(to)
         flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0)
-        out = os.fdopen(os.open(to, flags, 0o600), "wb")
+        out = _fork.guard(os.fdopen(os.open(to, flags, 0o600), "wb"), process)
     except (OSError, TypeError, ValueError) as error:
+        if is_foreign(error):
+            raise
         code = "file_exists" if isinstance(error, FileExistsError) else "cannot_write"
     if code is not None:
         raise ConfigError(code, operation="download_file")
@@ -216,10 +334,12 @@ def new_file(to: str | os.PathLike[str]) -> Iterator[Callable[[], Callable[[byte
         is_full = False
         try:
             out.write(part)
-        except OSError:
+        except OSError as error:
+            if is_foreign(error):
+                raise
             is_full = True
         if is_full:
-            raise ConfigError("cannot_write", operation="download_file")
+            raise inner(ConfigError("cannot_write", operation="download_file"))
 
     def start() -> Callable[[bytes], object]:
         out.seek(0)
@@ -230,6 +350,8 @@ def new_file(to: str | os.PathLike[str]) -> Iterator[Callable[[], Callable[[byte
         with out:
             yield start
     except BaseException:
-        with contextlib.suppress(OSError):
-            os.unlink(to)
+        # In a copy of the process, the file belongs to the other one.
+        if os.getpid() == process:
+            with contextlib.suppress(OSError):
+                os.unlink(to)
         raise

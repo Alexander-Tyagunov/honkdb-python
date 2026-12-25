@@ -189,6 +189,49 @@ class Once(Attack):
         self.assertEqual(body_of(server.requests[0]), {"changes": wanted, "reason": "why"})
 
     @both
+    def test_expected_without_a_field_is_refused(self, kind) -> None:
+        server = self.false(SAVED)
+        delete = {"op": "delete", "collection": "a", "id": 7}
+        update = {"op": "update", "collection": "a", "id": 7, "record": {"n": 1}}
+        wrong = (None, {}, [], [{"n": 1}], (), "", "n", 0, 1, False, True, Changing())
+        with kind(server.url, MARKER) as client:
+            for value in wrong:
+                for change in (delete, update):
+                    bad = change | {"expected": value}
+                    for changes, position in (([bad], 1), ([update, delete, bad], 3)):
+                        for call in (client.write, client.dry_run):
+                            error = self.fails(
+                                lobsterdb.ConfigError, lambda f=call, c=changes: f(c)
+                            )
+                            self.assertIn(f"expected in change {position} must", str(error))
+            self.assertEqual((server.requests, server.received), ([], b""))
+            # Only a name inside of it can have no value. It means that the field is empty.
+            good = [delete, update, delete | {"expected": {"n": None}}]
+            client.write(good)
+        self.assertEqual(body_of(server.requests[0]), {"changes": good})
+
+    @both
+    def test_expected_is_checked_in_the_copy(self, kind) -> None:
+        class Late(dict):
+            """It has a field at the first look, and none later, or the other way round."""
+
+            def __init__(self, *looks: dict) -> None:
+                super().__init__(looks[0])
+                self.looks = list(looks)
+
+            def items(self):
+                return (self.looks.pop(0) if len(self.looks) > 1 else self.looks[0]).items()
+
+        server = self.false(SAVED)
+        change = {"op": "delete", "collection": "a", "id": 7}
+        with kind(server.url, MARKER) as client:
+            client.write([change | {"expected": Late({"n": 1}, {})}])
+            late = change | {"expected": Late({}, {"n": 1})}
+            self.fails(lobsterdb.ConfigError, lambda: client.write([late]))
+        [request] = server.requests
+        self.assertEqual(body_of(request), {"changes": [change | {"expected": {"n": 1}}]})
+
+    @both
     def test_a_parameter_is_the_checked_one(self, kind) -> None:
         server = self.false(OK)
         moment = datetime.datetime(2026, 1, 2, 3, tzinfo=Zone())

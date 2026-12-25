@@ -8,7 +8,7 @@ import unittest
 from decimal import Decimal
 
 import lobsterdb
-from support import FalseServer, RealServer, both
+from support import FalseServer, RealServer, both, idle_of
 from test_examples import forward
 
 FIELDS = ["n", "d", "f", "s", "m", "b", "day", "at", "meet", "kind", "owner"]
@@ -217,7 +217,7 @@ class Server(unittest.TestCase):
             error = caught.exception
             self.assertEqual((error.code, error.operation), ("record_not_found", "edit"))
             # The connection stays good.
-            self.assertEqual(len(getattr(client, "inner", client)._idle), 1)
+            self.assertEqual(len(idle_of(client)), 1)
 
     @both
     def test_a_file_a_json_and_a_computed_field(self, kind) -> None:

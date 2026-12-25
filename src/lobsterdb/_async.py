@@ -5,13 +5,14 @@ from __future__ import annotations
 import asyncio
 import os
 import select
+import socket
 import ssl
 import time
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from types import TracebackType
 from typing import Any, NoReturn, Self, TypeVar
 
-from . import _call, _decode, _edit, _requests
+from . import _call, _decode, _edit, _fork, _keys, _requests
 from ._http import Answer
 from ._model import (
     BackupResult,
@@ -24,8 +25,8 @@ from ._model import (
     LobsterError,
     RecordChangedError,
     Result,
-    UnknownOutcomeError,
     WriteResult,
+    inner,
 )
 from ._settings import Limits, read_access, tls_context
 from ._sync import certificate_refused
@@ -150,6 +151,7 @@ class AsyncClient:
         max_connections: int = 10,
         max_values: int = 2_000_000,
         reuse_connections: bool = True,
+        write_keys: bool = False,
     ) -> None:
         found = read_access(url, token)
         # An error keeps the variables of this function, and a wrong address can have a password.
@@ -165,12 +167,14 @@ class AsyncClient:
             max_connections,
             max_values,
             reuse_connections,
+            write_keys,
         )
         if ca is not None and not endpoint.is_tls:
             raise ConfigError("invalid_ca", detail="ca is only for https")
         self._tls = tls_context(ca) if endpoint.is_tls else None
         # The object gets its fields after all checks.
         self._secret, self._endpoint, self._limits = secret, endpoint, limits
+        self._support = _keys.Support()
         self._places = asyncio.Semaphore(max_connections)
         self._idle: list[_Connection] = []
         self._owner: tuple[int, asyncio.AbstractEventLoop] | None = None
@@ -216,7 +220,9 @@ class AsyncClient:
         timeout: float | None = None,
     ) -> Result:
         """Runs a LobsterQuery, see :meth:`lobsterdb.Client.query`."""
-        return await self._run(_requests.query(text, params, max_rows, zone), timeout)
+        return await self._run(
+            self._new_call(os.getpid(), _requests.query(text, params, max_rows, zone), timeout)
+        )
 
     async def write(
         self,
@@ -226,7 +232,9 @@ class AsyncClient:
         timeout: float | None = None,
     ) -> WriteResult:
         """Saves all changes in one transaction, or none, see :meth:`lobsterdb.Client.write`."""
-        return await self._run(_requests.write(changes, reason), timeout)
+        return await self._run(
+            self._new_call(os.getpid(), _requests.write(changes, reason), timeout)
+        )
 
     async def edit(
         self,
@@ -242,39 +250,52 @@ class AsyncClient:
 
         ``change`` is a usual function and not an async one.
         """
+        process = os.getpid()
         time_limit = self._limits.timeout if timeout is None else timeout
-        edit = _edit.Edit(collection, id, fields, change, reason, time_limit)
+        edit = _edit.Edit(process, collection, id, fields, change, reason, time_limit)
         failure: BaseException | None = None
-        request = None
+        request = call = None
         while failure is None:
             try:
                 # The error of the function is not in the inner part. It can be of the same kind.
-                request = edit.write(await self._run(edit.read(), edit.left()))
+                reading = self._new_call(edit.process, edit.read(), edit.left())
+                request = edit.write(await self._run(reading))
                 if request is None:
                     return None
+                call = self._new_call(edit.process, request, edit.left())
                 try:
-                    return await self._run(request, edit.left())
+                    return await self._run(call)
                 except RecordChangedError as error:
+                    if error is not call.verdict:
+                        raise
                     changed = error.with_traceback(None)
+                # The server saved nothing, so no write is open any more.
+                call = None
                 await asyncio.sleep(edit.wait(changed))
             except LobsterError as error:
                 failure = error.with_traceback(None)
             except BaseException as error:
                 # The traceback stays, because it shows the place in the function of the caller.
                 failure = error
+        if call is not None:
+            try:
+                failure = call.leave(failure)
+            except BaseException as stop:
+                # A signal can come here too.
+                failure = call.leave(stop)
         # An error keeps the variables of its functions, so these must not have the data.
-        del edit, request, change
+        del edit, request, call, change
         raise failure
 
     async def dry_run(
         self, changes: Sequence[Mapping[str, Any]], *, timeout: float | None = None
     ) -> DryRunResult:
         """Checks the changes and shows each record before and after, but saves nothing."""
-        return await self._run(_requests.dry_run(changes), timeout)
+        return await self._run(self._new_call(os.getpid(), _requests.dry_run(changes), timeout))
 
     async def describe(self, *, timeout: float | None = None) -> str:
         """Returns the collections, fields, links and rules as text."""
-        return await self._run(_requests.describe(), timeout)
+        return await self._run(self._new_call(os.getpid(), _requests.describe(), timeout))
 
     async def history(
         self,
@@ -287,7 +308,11 @@ class AsyncClient:
         timeout: float | None = None,
     ) -> HistoryPage:
         """Shows who changed what, see :meth:`lobsterdb.Client.history`."""
-        return await self._run(_requests.history(collection, id, change, before, limit), timeout)
+        return await self._run(
+            self._new_call(
+                os.getpid(), _requests.history(collection, id, change, before, limit), timeout
+            )
+        )
 
     async def iter_history(self, *, page_size: int = 100) -> AsyncIterator[dict[str, Any]]:
         """Gives all changes, the newest first, and reads one page at a time."""
@@ -312,7 +337,10 @@ class AsyncClient:
         """Puts a file in a field of a record, see :meth:`lobsterdb.Client.upload_file`."""
         # No variable has the request, because an error keeps the variables of this function.
         return await self._run(
-            _requests.upload_file(collection, id, field, name, content, media_type), timeout
+            self._new_call(
+                os.getpid(),
+                _requests.upload_file(collection, id, field, name, content, media_type), timeout
+            )
         )
 
     async def download_file(
@@ -329,15 +357,22 @@ class AsyncClient:
         With ``to``, the event loop waits for the disk after each part.
         """
         if to is None:
-            return await self._run(_requests.download_file(collection, id, field), timeout)
+            return await self._run(
+                self._new_call(os.getpid(), _requests.download_file(collection, id, field), timeout)
+            )
         with _call.new_file(to) as start:
             return _decode.without_content(
-                await self._run(_requests.download_file(collection, id, field), timeout, start)
+                await self._run(
+                    self._new_call(
+                        os.getpid(), _requests.download_file(collection, id, field), timeout
+                    ),
+                    start,
+                )
             )
 
     async def backup(self, *, timeout: float | None = None) -> BackupResult:
         """Makes a backup on the disk of the server. It needs a token with the role admin."""
-        return await self._run(_requests.backup(), timeout)
+        return await self._run(self._new_call(os.getpid(), _requests.backup(), timeout))
 
     async def health(self, *, timeout: float | None = None) -> bool:
         """Returns ``True`` when the program of the server runs. It sends no token."""
@@ -348,43 +383,75 @@ class AsyncClient:
         return await self._is_up("ready", timeout)
 
     async def _is_up(self, operation: str, timeout: float | None) -> bool:
+        call = self._new_call(os.getpid(), _requests.is_up(operation), timeout)
         try:
-            return await self._run(_requests.is_up(operation), timeout)
+            return await self._run(call)
         except LobsterError as error:
-            if isinstance(error, _call.NOT_UP):
+            # An error from outside, such as one of another client, says nothing about this server.
+            if error is call.verdict and isinstance(error, _call.NOT_UP):
                 return False
             raise
 
+    def _new_call(
+        self, process: int, request: _requests.Request[T], timeout: float | None
+    ) -> _call.Call[T]:
+        """``process`` is a value from before the look at the arguments, which can take a while."""
+        return _keys.call_for(process, request, timeout, self._limits, self._support)
+
     async def _run(
         self,
-        request: _requests.Request[T],
-        timeout: float | None,
+        call: _call.Call[T],
         start: Callable[[], Callable[[bytes], object]] | None = None,
     ) -> T:
-        call = _call.Call(request, timeout, self._limits)
-        failure: BaseException | None = None
-        while failure is None:
+        try:
+            return await self._attempts(call, start)
+        except BaseException as stop:
+            # Also Ctrl+C or a cancellation, which can come at any place.
+            failure = stop
+        try:
+            failure = call.leave(failure)
+        except BaseException as stop:
+            # A signal can come here too.
+            failure = call.leave(stop)
+        # An error keeps the variables of its functions, so these must not have the data.
+        del call, start
+        raise failure
+
+    async def _attempts(
+        self, call: _call.Call[T], start: Callable[[], Callable[[bytes], object]] | None
+    ) -> T:
+        while True:
+            error = call.copied() or await self._look(call)
+            if error is not None:
+                raise error
             answer = call.answer(start() if start else None)
             error = await self._attempt(call, answer)
-            if error is not None and not isinstance(error, Exception):
-                failure = error
-                continue
             # The error of the system is not active any more here. Thus it does not become the
             # context of the new one, where its variables could show the token.
-            try:
-                wait = call.finish(answer) if error is None else call.failed(error)
-            except LobsterError as refused:
-                failure = refused.with_traceback(None)
-                continue
+            if error is not None and (
+                not isinstance(error, Exception) or _call.is_foreign(error)
+            ):
+                raise error
+            copied = call.copied()
+            if copied is not None:
+                raise copied
+            wait = call.finish(answer) if error is None else call.failed(error)
             if not isinstance(wait, _call.Wait):
                 return wait
-            try:
-                await asyncio.sleep(wait.seconds)
-            except BaseException as stop:
-                failure = stop.with_traceback(None)
-        # An error keeps the variables of its functions, so these must not have the data.
-        del request, call, answer, error
-        raise failure
+            await asyncio.sleep(wait.seconds)
+
+    async def _look(self, call: _call.Call[Any]) -> BaseException | None:
+        """Asks the server about keys when the next attempt needs it. Returns the error."""
+        question = None
+        try:
+            request = call.look()
+            if request is not None:
+                # Without any time, this request ends at once with the usual error.
+                question = self._new_call(call.process, request, max(call.left(), 0.001))
+                call.looked(await self._run(question))
+        except BaseException as stop:
+            return call.not_looked(stop, question is not None and stop is question.verdict)
+        return None
 
     async def _attempt(self, call: _call.Call[Any], answer: Answer) -> BaseException | None:
         """Returns the error. Also a cancellation, so that its traceback has not the request."""
@@ -397,8 +464,9 @@ class AsyncClient:
                     await asyncio.sleep(0)
                     connection = await self._take(call)
                     request = call.request
-                    secret = self._secret if request.has_token else None
+                    secret = call.secret(self._secret if request.has_token else None)
                     head = request.head(self._endpoint.authority, answer.check)
+                    call.before_send()
                     call.was_sent = True
                     await connection.exchange(head, secret, request.body or b"", answer)
                     is_good = call.accept(answer) and connection.has_sent_all(answer)
@@ -412,22 +480,20 @@ class AsyncClient:
                             connection.close()
             return None
         except asyncio.CancelledError as error:
-            if call.is_unknown:
-                error.add_note(f"{call.request.operation}: {UnknownOutcomeError.default_code}")
             return error.with_traceback(None)
         except ssl.SSLCertVerificationError as error:
-            return certificate_refused(error)
+            return error if _call.is_foreign(error) else certificate_refused(error)
         except Exception as error:
             return error
 
     async def _take(self, call: _call.Call[Any]) -> _Connection:
         if self._is_closed:
-            raise ConfigError("client_closed")
+            raise inner(ConfigError("client_closed"))
         owner = (os.getpid(), asyncio.get_running_loop())
         if self._owner is None:
             self._owner = owner
         elif self._owner != owner:
-            raise ConfigError("wrong_event_loop", detail="use one client in each event loop")
+            raise inner(ConfigError("wrong_event_loop", detail="use one client in each event loop"))
         while self._idle:
             connection = self._idle.pop()
             is_new = time.monotonic() - connection.used_at < _call.IDLE_TIME
@@ -436,20 +502,47 @@ class AsyncClient:
             connection.close()
         try:
             async with asyncio.timeout(self._limits.connect_timeout):
-                return await self._connect()
-        except TimeoutError:
-            pass
-        raise ConnectionFailed("connect_timeout")
+                return await self._connect(call.process)
+        except TimeoutError as error:
+            if _call.is_foreign(error):
+                raise
+        raise inner(ConnectionFailed("connect_timeout"))
 
-    async def _connect(self) -> _Connection:
+    async def _connect(self, process: int) -> _Connection:
         loop = asyncio.get_running_loop()
         endpoint = self._endpoint
-        place = endpoint.address or endpoint.host
         name = endpoint.host if self._tls else None
         _, connection = await loop.create_connection(
-            _Connection, place, endpoint.port, ssl=self._tls, server_hostname=name
+            _Connection, sock=await self._open(process), ssl=self._tls, server_hostname=name
         )
         if self._tls is None and connection.peer() != endpoint.address:
             connection.close()
-            raise ConfigError("invalid_url", detail="http is only for this computer")
+            raise inner(ConfigError("invalid_url", detail="http is only for this computer"))
         return connection
+
+    async def _open(self, process: int) -> socket.socket:
+        """Opens the socket here, because ``asyncio`` shows its own one only after TLS began."""
+        loop = asyncio.get_running_loop()
+        endpoint = self._endpoint
+        kind = socket.SOCK_STREAM
+        if endpoint.address is not None:
+            flags = socket.AI_NUMERICHOST
+            found = socket.getaddrinfo(endpoint.address, endpoint.port, type=kind, flags=flags)
+        else:
+            found = await loop.getaddrinfo(endpoint.host, endpoint.port, type=kind)
+        last: OSError = OSError()
+        for family, kind, protocol, _, address in found:
+            connection = socket.socket(family, kind, protocol)
+            try:
+                connection.setblocking(False)
+                await loop.sock_connect(_fork.guard(connection, process), address)
+                return _fork.guard(connection, process, is_connected=True)
+            except OSError as error:
+                connection.close()
+                if _call.is_foreign(error):
+                    raise
+                last = error
+            except BaseException:
+                connection.close()
+                raise
+        raise last

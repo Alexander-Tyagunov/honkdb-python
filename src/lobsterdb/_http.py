@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 
-from ._model import ProtocolError
+from ._model import ProtocolError, inner
 
 MAX_HEAD = 32 << 10
 _MAX_EARLY = 4
@@ -52,7 +52,7 @@ _SINGLE = {b"content-length", b"transfer-encoding", b"content-type", b"content-e
 
 
 def _wrong(detail: str) -> ProtocolError:
-    return ProtocolError(detail=detail)
+    return inner(ProtocolError(detail=detail))
 
 
 class Answer:
@@ -75,6 +75,7 @@ class Answer:
         self.headers: dict[bytes, bytes] = {}
         self.is_done = False
         self.can_reuse = False
+        self.is_cut = False
         self.size = 0
         self._max = max_body
         self._sink = sink
@@ -96,6 +97,7 @@ class Answer:
             if not self._has_started:
                 # The server closed the connection before it answered.
                 raise ConnectionResetError
+            self.is_cut = True
             raise _wrong("the answer is not complete")
         self._has_started = True
         self._buffer += data
@@ -144,7 +146,7 @@ class Answer:
                 raise _wrong("the answer does not start")
             return True
         if checks != [self.check.encode("ascii")]:
-            raise ProtocolError(CHECK_FAILED, detail=_CHECK_DETAIL)
+            raise inner(ProtocolError(CHECK_FAILED, detail=_CHECK_DETAIL))
         if is_double:
             raise _wrong("the answer has a header two times")
         self.status, self.headers = int(status[1]), headers

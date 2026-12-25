@@ -10,6 +10,7 @@ import logging
 import os
 import pickle
 import socket
+import sys
 import traceback
 import unittest
 import warnings
@@ -302,6 +303,17 @@ class Requests(Attack):
         self.assertIn("a warning of the test", shown)
         self.assertNotIn(MARKER, shown)
         self.assertNotIn("PRIVATE", shown)
+
+    @both
+    def test_free_threaded_python_is_refused(self, kind) -> None:
+        for is_enabled in (True, False):
+            with mock.patch.object(sys, "_is_gil_enabled", lambda e=is_enabled: e, create=True):
+                if is_enabled:
+                    kind("http://127.0.0.1:1", MARKER).close()
+                    continue
+                with self.assertRaises(lobsterdb.ConfigError) as found:
+                    kind("http://127.0.0.1:1", MARKER)
+                self.assertEqual(found.exception.code, "free_threaded")
 
 
 if __name__ == "__main__":
