@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 
-from ._model import ProtocolError, inner
+from ._model import ProtocolError, inner, too_large
 
 MAX_HEAD = 32 << 10
 _MAX_EARLY = 4
@@ -68,6 +68,7 @@ class Answer:
         max_values: int,
         check: str,
         sink: Callable[[bytes], object] | None = None,
+        is_file: bool = False,
     ) -> None:
         self.max_values = max_values
         self.check = check
@@ -77,7 +78,7 @@ class Answer:
         self.can_reuse = False
         self.is_cut = False
         self.size = 0
-        self._max = max_body
+        self._max, self._is_file = max_body, is_file
         self._sink = sink
         # Not a list, because very small parts would need far more memory than their bytes.
         self._body = bytearray()
@@ -187,7 +188,9 @@ class Answer:
 
     def _check(self, more: int) -> None:
         if self.size + more > self._max:
-            raise _wrong("the answer is too large")
+            # A file cannot come in parts, so nothing helps there.
+            advice = "" if self._is_file else "Ask for fewer rows, fields or entries"
+            raise too_large("bytes", self._max, advice)
 
     def _take(self) -> bool:
         """Moves bytes to the body. Returns ``True`` when the body or the chunk is complete."""

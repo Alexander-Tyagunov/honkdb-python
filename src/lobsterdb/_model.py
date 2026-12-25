@@ -134,6 +134,14 @@ def inner(error: E) -> E:
     return error
 
 
+def too_large(what: str, limit: int, advice: str) -> ProtocolError:
+    """The answer is over a limit of the client. The server has ``result_too_large`` for its own."""
+    detail = f"the answer has too many {what} for this client (limit {limit:,})"
+    if advice:
+        detail += f". {advice}"
+    return inner(ProtocolError("answer_too_large", detail=detail))
+
+
 class ConfigError(LobsterError):
     """The settings of the client or an argument are not valid. Nothing was changed."""
 

@@ -511,9 +511,15 @@ The value does not prove who the server is. Only `https` does.
 | Connections | 10, or `max_connections` up to 256 |
 | Size of a request | 4 MiB, or 1 MiB when the server has less than 512 MiB of memory |
 | Size of a file | 25 MiB |
-| Size of an answer | 16 MiB |
+| Size of an answer | 16 MiB. The client stops at 17 MiB |
 | Values in an answer | 2,000,000, or `max_values` |
-| Lists and objects inside of each other, in an answer | 128 levels |
+| Lists and objects inside of each other, in an answer | 131 levels |
+
+Each list and object of an answer counts as four values. When an answer has too many values, lists and objects, or
+bytes for the client, a read gives a `ProtocolError` with the code `answer_too_large`. Its text names the limit and what
+helps. After a write, the error is an `UnknownOutcomeError`, and its `reason` is `answer_too_large`. The client doesn't
+send the write again. The server has a limit of its own for an answer, with the code `result_too_large` in a
+`RequestError`.
 
 The server also limits the work of one write. Its changes can read and write 128 MiB of records, and no new change
 starts after 30 s. With more work, or with a request that is too large for the server, you get a `RequestError` with the

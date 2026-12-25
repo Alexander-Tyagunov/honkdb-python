@@ -206,7 +206,10 @@ class Parser(Attack):
             shallow = json.dumps(value(6))
             self.assertIsNone(problem_of(shallow.encode(), MAX_VALUES), shallow)
             extra = chance.choice([MAX_DEPTH - 8, MAX_DEPTH, MAX_DEPTH + 1])
-            deep = "[" * extra + shallow + "]" * extra
+            # Lists and objects one after the other, which must also count as one level each.
+            around = "".join(chance.choice(["[", '{"a":']) for _ in range(extra))
+            ends = "".join("]" if one == "[" else "}" for one in re.findall(r"[\[{]", around)[::-1])
+            deep = around + shallow + ends
             is_fine = problem_of(deep.encode(), MAX_VALUES) is None
             self.assertEqual(is_fine, depth(deep) <= MAX_DEPTH, deep)
 
@@ -239,8 +242,9 @@ class Parser(Attack):
             data = json.dumps(value(5), ensure_ascii=is_ascii, indent=spaces).encode()
             commas, containers = count(json.loads(data))
             most = chance.choice([1, 4, 8, 40, commas, commas + 1, containers * 4]) or 1
-            is_large = commas >= most or containers > max(most // 4, 1)
-            self.assertEqual(problem_of(data, most), "too_many_values" if is_large else None, data)
+            is_large = containers > max(most // 4, 1)
+            problem = "values" if commas >= most else "containers" if is_large else None
+            self.assertEqual(problem_of(data, most), problem, data)
             # A cut or changed text gives an error of this package, or the value of the parser.
             broken = bytearray(data[: chance.randrange(len(data) + 1)])
             if broken and chance.random() < 0.5:
@@ -259,10 +263,12 @@ class Parser(Attack):
     def test_the_number_of_values_has_a_limit(self) -> None:
         # The list around them also counts.
         lists = MAX_VALUES // 4 - 1
-        for one, most in ((b"0", MAX_VALUES), (b"[]", lists), (b"{}", lists)):
+        many, deep = r"values .*limit 2,000,000.*max_values", r"lists .*limit 500,000.*max_values"
+        kinds = ((b"0", MAX_VALUES, many), (b"[]", lists, deep), (b"{}", lists, deep))
+        for one, most, text in kinds:
             data = b"[" + b",".join([one] * most) + b"]"
             self.assertEqual(len(read_json(data, MAX_VALUES)), most)
-            with self.assertRaisesRegex(ProtocolError, "2000000 values.*max_rows.*max_values"):
+            with self.assertRaisesRegex(ProtocolError, "answer_too_large.*" + text):
                 read_json(data[:-1] + b"," + one + b"]", MAX_VALUES)
             more = read_json(data[:-1] + b"," + one + b"]", MAX_VALUES + 4)
             self.assertEqual(len(more), most + 1)

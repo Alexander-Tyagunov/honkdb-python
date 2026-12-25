@@ -22,6 +22,7 @@ from ._model import (
     Stats,
     WriteResult,
     inner,
+    too_large,
 )
 
 T = TypeVar("T")
@@ -35,8 +36,10 @@ _ID = re.compile(r"0|[1-9][0-9]{0,18}", re.ASCII)
 _DECIMAL = re.compile(r"-?[0-9]{1,40}(?:\.[0-9]{1,40})?", re.ASCII)
 _CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 _STATES = ("before", "after", "record")
-MAX_DEPTH = 128
+# The most that LobsterDB sends: a JSON value can have 127 levels, and 4 more are around it.
+MAX_DEPTH = 131
 _NOT_STRUCTURE = bytes(byte for byte in range(256) if byte not in b'"[]{}')
+_ONE_KIND = bytes.maketrans(b"[{]}", b"(())")
 _NOT_COMMA = bytes(byte for byte in range(256) if byte not in b'",')
 
 
@@ -52,7 +55,7 @@ def _without_texts(data: bytes, unused: bytes) -> bytes:
 
 
 def problem_of(data: bytes, max_values: int) -> str | None:
-    """Looks at JSON before the parser does. Returns the code of an error, or ``None``.
+    """Looks at JSON before the parser does. Returns the name of a problem, or ``None``.
 
     Very small values need far more memory than their text, so their number has a limit. Each list
     and object counts as four values. The function is fast for each kind of bytes, because no time
@@ -63,16 +66,21 @@ def problem_of(data: bytes, max_values: int) -> str | None:
     # The first count also has the commas in texts, so it can only be too high.
     if data.count(b",") >= max_values:
         if _without_texts(data, _NOT_COMMA).count(b",") >= max_values:
-            return "too_many_values"
+            return "values"
     data = _without_texts(data, _NOT_STRUCTURE)
     if data.count(b"[") + data.count(b"{") > max(max_values // 4, 1):
-        return "too_many_values"
+        return "containers"
+    # The parser finds a list that ends as an object. Here, both are one kind, so that each round
+    # removes one level and not two.
+    data = data.translate(_ONE_KIND)
     for _ in range(MAX_DEPTH):
-        if not data:
-            return None
-        # Each round removes at least the innermost level.
-        data = data.replace(b"[]", b"").replace(b"{}", b"")
-    return "invalid_answer" if data else None
+        size = len(data)
+        data = data.replace(b"()", b"")
+        if len(data) == size:
+            break
+    if b"()" in data:
+        return "depth"
+    return "form" if data else None
 
 
 def _refuse(_: str) -> Any:
@@ -124,17 +132,19 @@ def read_json(data: bytes, max_values: int, is_free: IsFree = _nothing) -> Any:
                 object_pairs_hook=new_object,
             )
         except (ValueError, ArithmeticError, RecursionError):
-            problem = "invalid_answer"
+            problem = "form"
     if problem is None:
         if is_repeated and _has_repeat(value, (), lambda place: is_free(value, place)):
             raise _wrong("repeated_name", detail="an object has the same name two times")
         return value
-    if problem == "too_many_values":
-        raise _wrong(
-            problem,
-            detail=f"the answer has more than {max_values} values. Use a smaller max_rows, select "
-            "fewer columns, or give the client a larger max_values",
-        )
+    if problem == "values":
+        advice = "Ask for fewer rows, fields or entries, or give the client a larger max_values"
+        raise too_large("values", max_values, advice)
+    if problem == "containers":
+        advice = "Ask for fewer rows or entries, or give the client a larger max_values"
+        raise too_large("lists and objects", max(max_values // 4, 1), advice)
+    if problem == "depth":
+        raise _wrong(detail=f"the answer has more than {MAX_DEPTH} levels of lists and objects")
     raise _wrong(detail="the answer is not valid JSON")
 
 

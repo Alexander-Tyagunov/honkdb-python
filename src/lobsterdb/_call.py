@@ -227,7 +227,8 @@ class Call(Generic[T]):
         return self._answer(secrets.token_hex(16), sink)
 
     def _answer(self, check: str, sink: Callable[[bytes], object] | None) -> Answer:
-        return Answer(self.request.max_answer, self._max_values, check, sink)
+        request = self.request
+        return Answer(request.max_answer, self._max_values, check, sink, request.is_file)
 
     def accept(self, answer: Answer) -> bool:
         """Reads the value of a complete answer, before another request can get the connection.
