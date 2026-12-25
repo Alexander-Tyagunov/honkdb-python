@@ -26,7 +26,7 @@ CASES = programs.PACKAGE / "conformance"
 MEMBERS = set("name method path token json parts headers raw times answer".split())
 ANSWER_MEMBERS = set("status code json has lacks headers text same_as".split())
 # The client has no operation for these. A new address must be here or in ``action_of``.
-OTHER_PATHS = {"/v1/info", "/v1/schema", "/v1/export", "/v1/load", "/v1/none", "/metrics"}
+OTHER_PATHS = {"/v1/schema", "/v1/export", "/v1/load", "/v1/none", "/metrics"}
 # The cases of these files need requests that a client cannot send, such as a load.
 OTHER_FILES = {"export", "hidden_schema", "labels", "load", "repeat", "schema"}
 # What the client fills in when the server leaves it out.
@@ -86,10 +86,15 @@ def action_of(case: dict[str, Any]) -> Action:
     method, headers = case.get("method", "POST"), dict(case.get("headers", []))
     if path == "/v1/file":
         return file_action(case, method, query, headers)
+    if case["name"] == "add fields: a fill":
+        # Later cases need this change. The client selects its keys itself.
+        del headers["Idempotency-Key"]
     if headers:
         raise Left("a header that the client never sends")
+    if (method, path) == ("GET", "/v1/info"):
+        return lambda client: of_info(client.info())
     if (method, path) == ("POST", "/v1/backup"):
-        return lambda client: vars_of(client.backup())
+        return lambda client: with_others(client.backup())
     if method != "POST":
         raise Left("another method")
     if "json" not in case:
@@ -117,6 +122,13 @@ def action_of(case: dict[str, Any]) -> Action:
 
 def file_action(case: dict[str, Any], method: str, query: str, headers: dict[str, str]) -> Action:
     parts = parse_qsl(query)
+    expected = {}
+    if method == "PUT" and parts[-1:] == [("expected", "null")]:
+        expected = {"expected": lobsterdb.NO_FILE}
+    elif parts[-1:] == [("expected", "sha256")] and "Lobster-File-Expected" in headers:
+        expected = {"expected": headers.pop("Lobster-File-Expected")}
+    if expected:
+        parts.pop()
     if [name for name, _ in parts] != ["collection", "id", "field"]:
         raise Left("an address that the client never writes")
     collection, id, field = (value for _, value in parts)
@@ -131,6 +143,7 @@ def file_action(case: dict[str, Any], method: str, query: str, headers: dict[str
     if headers:
         raise Left("a header that the client never sends")
     more = {"name": name, "content": body_of(case).encode(), "media_type": kind}
+    more |= expected
     return lambda client: of_change(client.upload_file(*place, **more))
 
 
@@ -139,6 +152,29 @@ def file_action(case: dict[str, Any], method: str, query: str, headers: dict[str
 
 def vars_of(value: Any) -> dict[str, Any]:
     return {name: getattr(value, name) for name in value.__slots__}
+
+
+def with_others(value: Any) -> dict[str, Any]:
+    """The members of an object, and next to them the ones that the client does not read."""
+    found = {name: part for name, part in vars_of(value).items() if part is not None}
+    others = found.pop("other")
+    assert not found.keys() & others.keys()
+    return found | dict(others)
+
+
+def of_info(info: lobsterdb.ServerInfo) -> dict[str, Any]:
+    body = with_others(info)
+    if not body["schema_changes"]:
+        del body["schema_changes"]
+    if "key_seconds" in body:
+        body["idempotency"] = {"seconds": body.pop("key_seconds")}
+    return body
+
+
+def of_added(result: Any) -> dict[str, Any]:
+    """The client has an empty list, or None after a repeated answer, for a missing member."""
+    parts = {name: getattr(result, name) for name in ("added_fields", "second_links")}
+    return {name: [with_others(one) for one in part] for name, part in parts.items() if part}
 
 
 def text_of(value: Any, kind: str) -> Any:
@@ -156,9 +192,9 @@ def text_of(value: Any, kind: str) -> Any:
 
 def of_query(result: lobsterdb.Result) -> dict[str, Any]:
     rows = [[text_of(v, k) for v, k in zip(row, result.types, strict=True)] for row in result.rows]
-    stats = {name: value for name, value in vars_of(result.stats).items() if value is not None}
     columns, types = list(result.columns), list(result.types)
-    return {"columns": columns, "types": types, "rows": rows, "stats": stats}
+    body = {"columns": columns, "types": types, "rows": rows, "stats": with_others(result.stats)}
+    return body | dict(result.other)
 
 
 def of_entries(entries: list[dict], types: dict, collection: str | None = None) -> list[dict]:
@@ -181,7 +217,8 @@ def of_change(change: int | None) -> dict[str, Any]:
 
 
 def of_write(result: lobsterdb.WriteResult) -> dict[str, Any]:
-    return of_change(result.change) | {
+    more = of_added(result) | dict(result.other)
+    return of_change(result.change) | more | {
         "inserted_ids": [text_of(id, "int") for id in result.inserted_ids],
         "types": result.types,
         "defaults": of_entries(result.defaults, result.types),
@@ -193,6 +230,7 @@ def of_write(result: lobsterdb.WriteResult) -> dict[str, Any]:
 def of_dry_run(result: lobsterdb.DryRunResult) -> dict[str, Any]:
     records = of_entries(result.records, result.types)
     body = {"types": result.types, "records": records, "more": result.more}
+    body |= of_added(result) | dict(result.other)
     return body | {"committed": False, "dry_run": True, "triggers": result.triggers}
 
 
@@ -200,11 +238,12 @@ def of_history(page: lobsterdb.HistoryPage) -> dict[str, Any]:
     # For one record, the entries do not have its collection, but ``types`` has only that one.
     collection = next(iter(page.types)) if len(page.types) == 1 else None
     entries = of_entries(page.entries, page.types, collection)
-    return {"types": page.types, "changes": entries, "more": page.more}
+    return {"types": page.types, "changes": entries, "more": page.more} | dict(page.other)
 
 
 def of_download(download: lobsterdb.Download) -> dict[str, Any]:
-    return {"$text": download.content.decode(), "$name": download.name}
+    text = download.content.decode()
+    return {"$text": text, "$name": download.name, "$sha256": download.sha256}
 
 
 def of_error(error: lobsterdb.LobsterError) -> dict[str, Any]:
@@ -255,6 +294,8 @@ def kind_of(error: lobsterdb.LobsterError) -> type[lobsterdb.LobsterError]:
     status = error.status or 0
     if error.code == "record_changed":
         return lobsterdb.RecordChangedError
+    if error.code == "roles_can_use":
+        return lobsterdb.RolesCanUseError
     if status in (401, 403):
         return lobsterdb.AuthError
     if status in (429, 503):
@@ -278,6 +319,9 @@ def problems(wanted: dict[str, Any], status: int, body: dict[str, Any]) -> list[
     name = wanted.get("headers", {}).get("content-disposition")
     if name and body.get("$name") != unquote(name.split("''")[1]):
         found.append("the name of the file")
+    hash = wanted.get("headers", {}).get("lobster-file-sha256")
+    if hash and body.get("$sha256") != hash:
+        found.append("the hash of the file")
     return found
 
 
@@ -330,7 +374,10 @@ class Conformance(unittest.TestCase):
             token = token_of(case, tokens)
             if token not in clients:
                 # Without a repeat, each case is one request.
-                clients[token] = kind(server.url, token, retries=0)
+                try:
+                    clients[token] = kind(server.url, token, retries=0)
+                except lobsterdb.ConfigError:
+                    raise Left("a token that the client refuses") from None
                 clients[token].__enter__()
                 self.addCleanup(clients[token].__exit__, None, None, None)
             return clients[token]

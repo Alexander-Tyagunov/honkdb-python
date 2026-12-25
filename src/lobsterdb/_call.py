@@ -28,6 +28,7 @@ from ._model import (
     RecordChangedError,
     RequestError,
     RequestTimeout,
+    RolesCanUseError,
     ServerError,
     UnknownOutcomeError,
     inner,
@@ -43,6 +44,14 @@ IDLE_TIME = 5.0
 _MAX_WAIT = 10.0
 # The reason of an unknown outcome after an error that does not come from the call.
 OUTSIDE = "error_in_program"
+# The codes of the contract that say that a write is not saved.
+_KNOWN = set(
+    "invalid_request invalid_query invalid_input invalid_value unknown_name unauthorized forbidden "
+    "not_allowed not_found record_not_found method_not_allowed request_timeout id_exists "
+    "not_unique broken_link backup_running no_backup_dir cursor_expired key_reused record_changed "
+    "roles_can_use request_too_large wrong_host required check_failed query_too_large "
+    "query_timeout result_too_large write_too_large rate_limited internal busy disk_full".split()
+)
 # For a look at the server, these errors mean "no".
 NOT_UP = (BusyError, ConnectionFailed, RequestTimeout)
 
@@ -50,6 +59,7 @@ NOT_UP = (BusyError, ConnectionFailed, RequestTimeout)
 def _refusal(request: Request[Any], answer: Answer) -> LobsterError:
     status = answer.status
     kind: type[LobsterError] = ServerError
+    detail = None
     code, message = server_error(answer)
     if status < 400:
         # Also the error for a redirect, which could take the token to another server.
@@ -63,14 +73,24 @@ def _refusal(request: Request[Any], answer: Answer) -> LobsterError:
         kind, code = BusyError, code or ("rate_limited" if status == 429 else None)
     elif (status, code) == (409, "record_changed"):
         kind = RecordChangedError
+    elif (status, code) == (409, "roles_can_use"):
+        kind = RolesCanUseError
+        detail = (
+            "nothing was saved. Roles of the database would see or write a new field, and a person "
+            "decides that"
+        )
     elif status < 500:
         kind = RequestError
     elif status == 507:
         code = code or "disk_full"
+    if request.changes_data and code is not None and code not in _KNOWN:
+        # The text of the server can have data, so it does not go into the text of the error.
+        detail = "this client does not know the code. server_message() has the text of the server"
     return kind(
         code,
         operation=request.operation,
         status=status,
+        detail=detail,
         request_id=request_id(answer),
         server=message,
     )

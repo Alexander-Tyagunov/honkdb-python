@@ -6,6 +6,7 @@ ways is an error, because a wrong border between answers gives one caller the da
 
 from __future__ import annotations
 
+import hashlib
 import re
 import time
 from collections.abc import Callable
@@ -25,7 +26,7 @@ _NAME = re.compile(rb"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
 _VALUE = re.compile(rb"[\t\x20-\x7e\x80-\xff]*")
 _LENGTH = re.compile(rb"[0-9]{1,15}")
 _CHUNK = re.compile(rb"([0-9A-Fa-f]{1,8})[ \t]*(?:;[\t\x20-\x7e]*)?")
-# The headers of the contract, and those that a proxy for TLS adds.
+# The headers of the contract without those of LobsterDB, and those that a proxy for TLS adds.
 _USUAL = {
     b"cache-control",
     b"connection",
@@ -36,10 +37,6 @@ _USUAL = {
     b"date",
     b"deprecation",
     b"keep-alive",
-    b"lobster-api-version",
-    b"lobster-replayed",
-    b"lobster-request-check",
-    b"lobster-request-id",
     b"retry-after",
     b"server",
     b"strict-transport-security",
@@ -50,7 +47,13 @@ _USUAL = {
 }
 _KEEP_ALIVE = re.compile(rb"timeout=[0-9]{1,5}(?:, ?max=[0-9]{1,5})?", re.IGNORECASE)
 _CHECK = b"lobster-request-check"
-_SINGLE = {b"content-length", b"transfer-encoding", b"content-type", b"content-encoding"}
+_SINGLE = {
+    b"content-length",
+    b"transfer-encoding",
+    b"content-type",
+    b"content-encoding",
+    b"lobster-file-sha256",
+}
 
 
 def _wrong(detail: str) -> ProtocolError:
@@ -85,6 +88,8 @@ class Answer:
         self.end_time: float | None = None
         self._max, self._is_file = max_body, is_file
         self._sink = sink
+        # The hash grows with each part, because the end of a large file must not take long.
+        self._hash = hashlib.sha256() if is_file else None
         # Not a list, because very small parts would need far more memory than their bytes.
         self._body = bytearray()
         self._buffer = bytearray()
@@ -97,6 +102,10 @@ class Answer:
     @property
     def body(self) -> bytes:
         return bytes(self._body)
+
+    def has_hash(self, wanted: str) -> bool:
+        """Is this the SHA-256 of the received file?"""
+        return self._hash is not None and self._hash.hexdigest() == wanted
 
     def check_time(self) -> None:
         """Ends the work with an answer that needs too much time.
@@ -176,7 +185,8 @@ class Answer:
             and _KEEP_ALIVE.fullmatch(self.headers.get(b"keep-alive", b"timeout=5")) is not None
             and self.headers.get(b"lobster-api-version") == b"1"
             and b"content-length" in self.headers
-            and self.headers.keys() <= _USUAL
+            # A later server can have more headers of its own. They say nothing about the borders.
+            and all(name in _USUAL or name.startswith(b"lobster-") for name in self.headers)
         )
 
     def _body_starts(self) -> None:
@@ -211,6 +221,8 @@ class Answer:
         del self._buffer[: len(part)]
         self._left -= len(part)
         self.size += len(part)
+        if self._hash is not None:
+            self._hash.update(part)
         # Only the answer that the caller asked for goes to the file of the caller.
         if self._sink is not None and self.status == 200:
             if part:

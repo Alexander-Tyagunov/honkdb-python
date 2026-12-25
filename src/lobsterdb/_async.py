@@ -23,8 +23,11 @@ from ._model import (
     Hidden,
     HistoryPage,
     LobsterError,
+    Missing,
+    NoFile,
     RecordChangedError,
     Result,
+    ServerInfo,
     WriteResult,
     inner,
 )
@@ -332,6 +335,7 @@ class AsyncClient:
         name: str,
         content: bytes,
         media_type: str | None = None,
+        expected: str | NoFile | Missing = Missing.MISSING,
         timeout: float | None = None,
     ) -> int | None:
         """Puts a file in a field of a record, see :meth:`lobsterdb.Client.upload_file`."""
@@ -339,7 +343,10 @@ class AsyncClient:
         return await self._run(
             self._new_call(
                 os.getpid(),
-                _requests.upload_file(collection, id, field, name, content, media_type), timeout
+                _requests.upload_file(
+                    collection, id, field, name, content, media_type, expected
+                ),
+                timeout,
             )
         )
 
@@ -373,6 +380,10 @@ class AsyncClient:
     async def backup(self, *, timeout: float | None = None) -> BackupResult:
         """Makes a backup on the disk of the server. It needs a token with the role admin."""
         return await self._run(self._new_call(os.getpid(), _requests.backup(), timeout))
+
+    async def info(self, *, timeout: float | None = None) -> ServerInfo:
+        """Returns the version of the server and what it can do."""
+        return await self._run(self._new_call(os.getpid(), _requests.info(), timeout))
 
     async def health(self, *, timeout: float | None = None) -> bool:
         """Returns ``True`` when the program of the server runs. It sends no token."""

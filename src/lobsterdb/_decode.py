@@ -13,12 +13,15 @@ from typing import Any, TypeVar, cast
 
 from ._http import Answer
 from ._model import (
+    AddedField,
     BackupResult,
     Download,
     DryRunResult,
     HistoryPage,
     ProtocolError,
     Result,
+    SecondLink,
+    ServerInfo,
     ServerMessage,
     Stats,
     WriteResult,
@@ -35,8 +38,12 @@ IsFree = Callable[[Any, Place], bool]
 _INT = re.compile(r"-?[0-9]{1,19}", re.ASCII)
 _ID = re.compile(r"0|[1-9][0-9]{0,18}", re.ASCII)
 _DECIMAL = re.compile(r"-?[0-9]{1,40}(?:\.[0-9]{1,40})?", re.ASCII)
+_HASH = re.compile(r"[0-9a-f]{64}")
 _CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 _STATES = ("before", "after", "record")
+# The members that a write and a dry run have.
+_BOTH = ("types", "triggers", "added_fields", "second_links")
+_ONLY_WRITE = ("defaults", "defaults_complete")
 # The most that LobsterDB sends: a JSON value can have 127 levels, and 4 more are around it.
 MAX_DEPTH = 131
 # The check of an answer has steps of this size. Between them, the call looks at its time limit.
@@ -235,6 +242,11 @@ def _list_of(source: dict[str, Any], name: str, kind: type[T], default: Any = No
     return values
 
 
+def _others(source: dict[str, Any], *known: str) -> dict[str, Any]:
+    """Returns the members that this version does not read. No error may have a part of them."""
+    return {name: value for name, value in source.items() if name not in known}
+
+
 # A value of the type json is as the user wrote it, so a name can be there two times. The two
 # functions get a place in an answer, and tell if this value has that type.
 
@@ -276,8 +288,15 @@ def result(answer: Answer) -> Result:
         plan=_get(source, "plan", str) if "plan" in source else None,
         scanned=_get(source, "scanned", int) if "scanned" in source else None,
         elapsed_us=_get(source, "elapsed_us", int) if "elapsed_us" in source else None,
+        other=_others(source, "rows", "truncated", "plan", "scanned", "elapsed_us"),
     )
-    return Result(columns=tuple(columns), types=tuple(types), rows=rows, stats=stats)
+    return Result(
+        columns=tuple(columns),
+        types=tuple(types),
+        rows=rows,
+        stats=stats,
+        other=_others(body, "columns", "types", "rows", "stats"),
+    )
 
 
 def _to_int(value: Any) -> int:
@@ -316,6 +335,19 @@ def _to_float(value: Any) -> float:
     return number
 
 
+def _to_file(value: Any) -> Any:
+    """An older server does not send the hash of a file. Then the member is missing."""
+    if type(value) is dict and "sha256" in value:
+        _to_hash(value["sha256"])
+    return value
+
+
+def _to_hash(value: Any) -> str:
+    if type(value) is not str or _HASH.fullmatch(value) is None:
+        raise ValueError
+    return value
+
+
 def _converter(kind: str) -> Callable[[Any], Any] | None:
     if kind == "int":
         return _to_int
@@ -323,7 +355,7 @@ def _converter(kind: str) -> Callable[[Any], Any] | None:
         return _to_link
     if kind == "decimal" or kind.startswith("money "):
         return _to_decimal
-    return {"float": _to_float, "json": _with_floats}.get(kind)
+    return {"float": _to_float, "json": _with_floats, "file": _to_file}.get(kind)
 
 
 def _convert(rows: list[list[Any]], at: int, convert: Callable[[Any], Any]) -> None:
@@ -399,6 +431,49 @@ def _ids(body: dict[str, Any], is_replayed: bool) -> list[int | None]:
     raise _wrong(detail="the answer has no valid 'inserted_ids'")
 
 
+def _roles(source: dict[str, Any], name: str) -> list[str] | bool | None:
+    """Returns the names of the roles, or if there is one, or ``None`` when it is not told."""
+    if name not in source:
+        return None
+    if type(source[name]) is bool:
+        return cast(bool, source[name])
+    return _list_of(source, name, str)
+
+
+def _added_fields(body: dict[str, Any]) -> list[AddedField]:
+    return [
+        AddedField(
+            collection=_get(source, "collection", str),
+            field=_get(source, "field", str),
+            filled=_get(source, "filled", int),
+            visible_to_roles=_roles(source, "visible_to_roles"),
+            writable_by_roles=_roles(source, "writable_by_roles"),
+            other=_others(
+                source,
+                "collection",
+                "field",
+                "filled",
+                "visible_to_roles",
+                "writable_by_roles",
+            ),
+        )
+        for source in _list_of(body, "added_fields", dict, [])
+    ]
+
+
+def _second_links(body: dict[str, Any]) -> list[SecondLink]:
+    return [
+        SecondLink(
+            collection=_get(source, "collection", str),
+            field=_get(source, "field", str),
+            target=_get(source, "target", str),
+            use=_get(source, "use", str),
+            other=_others(source, "collection", "field", "target", "use"),
+        )
+        for source in _list_of(body, "second_links", dict, [])
+    ]
+
+
 def write(answer: Answer) -> WriteResult:
     body = _object(answer, _is_json_in_record)
     if body.get("committed") is not True:
@@ -414,6 +489,10 @@ def write(answer: Answer) -> WriteResult:
         defaults_complete=_get(body, "defaults_complete", bool, True),
         triggers=_list_of(body, "triggers", dict, []),
         replayed=is_replayed,
+        # A repeated answer does not have them, also when the write added some.
+        added_fields=None if is_replayed and "added_fields" not in body else _added_fields(body),
+        second_links=None if is_replayed and "second_links" not in body else _second_links(body),
+        other=_others(body, "committed", "inserted_ids", "change", *_BOTH, *_ONLY_WRITE),
     )
 
 
@@ -428,6 +507,9 @@ def dry_run(answer: Answer) -> DryRunResult:
         records=records,
         more=_get(body, "more", int),
         triggers=_list_of(body, "triggers", dict, []),
+        added_fields=_added_fields(body),
+        second_links=_second_links(body),
+        other=_others(body, "committed", "dry_run", "records", "more", *_BOTH),
     )
 
 
@@ -436,7 +518,12 @@ def history(answer: Answer, collection: str | None = None) -> HistoryPage:
     name = "states" if "states" in body else "changes"
     types, entries = _types(body), _list_of(body, name, dict)
     _typed(answer, entries, types, collection)
-    return HistoryPage(types=types, entries=entries, more=_get(body, "more", int))
+    return HistoryPage(
+        types=types,
+        entries=entries,
+        more=_get(body, "more", int),
+        other=_others(body, "types", name, "more"),
+    )
 
 
 def upload(answer: Answer) -> int | None:
@@ -458,7 +545,22 @@ def download(answer: Answer) -> Download:
             name = raw.decode("utf-8", "replace")
     if name is None:
         raise _wrong(detail="the answer is not a file of LobsterDB")
-    return Download(name=name, size=answer.size, content=answer.body)
+    return Download(
+        name=name, size=answer.size, content=answer.body, sha256=_checked_hash(answer)
+    )
+
+
+def _checked_hash(answer: Answer) -> str | None:
+    """Compares the hash of the server with the received bytes. An older server sends none."""
+    header = answer.headers.get(b"lobster-file-sha256")
+    if header is None:
+        return None
+    wanted = header.decode("latin-1")
+    if not _HASH.fullmatch(wanted):
+        raise _wrong(detail="the answer has no valid hash of the file")
+    if not answer.has_hash(wanted):
+        raise _wrong("file_hash_mismatch", detail="the file is not the one that the server has")
+    return wanted
 
 
 def without_content(download: Download) -> Download:
@@ -477,7 +579,11 @@ def next_page(page: HistoryPage, before: int | None) -> int:
 
 def key_time(answer: Answer) -> int | None:
     """Reads for how many seconds the server knows the key of a write, or ``None``."""
-    keys = _object(answer).get("idempotency")
+    return _key_seconds(_object(answer))
+
+
+def _key_seconds(body: dict[str, Any]) -> int | None:
+    keys = body.get("idempotency")
     if keys is None:
         return None
     seconds = keys.get("seconds") if type(keys) is dict else False
@@ -486,13 +592,27 @@ def key_time(answer: Answer) -> int | None:
     return seconds
 
 
+def info(answer: Answer) -> ServerInfo:
+    body = _object(answer)
+    return ServerInfo(
+        version=_get(body, "version", str),
+        schema_changes=_list_of(body, "schema_changes", str, []),
+        key_seconds=_key_seconds(body),
+        other=_others(body, "version", "schema_changes", "idempotency"),
+    )
+
+
 def text(answer: Answer) -> str:
     return answer.body.decode("utf-8", "replace")
 
 
 def backup(answer: Answer) -> BackupResult:
     body = _object(answer)
-    return BackupResult(file=_get(body, "file", str), records=_get(body, "records", int))
+    return BackupResult(
+        file=_get(body, "file", str),
+        records=_get(body, "records", int),
+        other=_others(body, "file", "records"),
+    )
 
 
 def server_error(answer: Answer) -> tuple[str | None, ServerMessage | None]:

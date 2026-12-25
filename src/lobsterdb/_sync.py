@@ -23,9 +23,12 @@ from ._model import (
     Hidden,
     HistoryPage,
     LobsterError,
+    Missing,
+    NoFile,
     RecordChangedError,
     RequestTimeout,
     Result,
+    ServerInfo,
     WriteResult,
     inner,
 )
@@ -397,17 +400,25 @@ class Client:
         name: str,
         content: bytes,
         media_type: str | None = None,
+        expected: str | NoFile | Missing = Missing.MISSING,
         timeout: float | None = None,
     ) -> int | None:
         """Puts a file of at most 25 MiB in a field of a record. Returns the number of the change.
 
         Without ``media_type``, the server looks at the ending of ``name``.
+
+        With ``expected``, the server saves the file only when the field still has the file with
+        this SHA-256, or no file with ``NO_FILE``. Otherwise you get :class:`RecordChangedError`.
+        Only the content counts, and not the name or the type.
         """
         # No variable has the request, because an error keeps the variables of this function.
         return self._run(
             self._new_call(
                 os.getpid(),
-                _requests.upload_file(collection, id, field, name, content, media_type), timeout
+                _requests.upload_file(
+                    collection, id, field, name, content, media_type, expected
+                ),
+                timeout,
             )
         )
 
@@ -422,7 +433,9 @@ class Client:
     ) -> Download:
         """Reads the file of a record, into the memory or into the new file ``to``.
 
-        ``to`` must not exist. Only this user can read it, and it goes away after an error.
+        ``to`` must not exist. Only this user can read it, and it goes away after an error. The
+        client compares the SHA-256 of the server with the received bytes. Do not use the file
+        before this function returns.
         """
         if to is None:
             return self._run(
@@ -441,6 +454,10 @@ class Client:
     def backup(self, *, timeout: float | None = None) -> BackupResult:
         """Makes a backup on the disk of the server. It needs a token with the role admin."""
         return self._run(self._new_call(os.getpid(), _requests.backup(), timeout))
+
+    def info(self, *, timeout: float | None = None) -> ServerInfo:
+        """Returns the version of the server and what it can do."""
+        return self._run(self._new_call(os.getpid(), _requests.info(), timeout))
 
     def health(self, *, timeout: float | None = None) -> bool:
         """Returns ``True`` when the program of the server runs. It sends no token."""
