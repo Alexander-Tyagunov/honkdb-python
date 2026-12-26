@@ -122,7 +122,7 @@ key](docs/guide.md#send-a-write-again-with-a-key).
 
 ## Documents
 
-- [Guide](docs/guide.md): values, writes, new fields, files, errors, connections and limits
+- [Guide](docs/guide.md): values, writes, new fields and names, files, errors, connections and limits
 - [Compatibility](COMPATIBILITY.md): which versions the tests ran with, and what is not tested
 - [Changes](CHANGELOG.md)
 - [HTTP API](https://github.com/Alexander-Tyagunov/LobsterDB/blob/main/docs/api/README.md) and [query

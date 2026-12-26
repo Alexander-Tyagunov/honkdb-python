@@ -29,8 +29,17 @@ ANSWER_MEMBERS = set("status code json has lacks headers text same_as".split())
 OTHER_PATHS = {"/v1/schema", "/v1/export", "/v1/load", "/v1/none", "/metrics"}
 # The cases of these files need requests that a client cannot send, such as a load.
 OTHER_FILES = {"export", "hidden_schema", "labels", "load", "repeat", "schema"}
+# Later cases need these changes, which have a key.
+CHANGES = {
+    "add fields: a fill",
+    "rename: a field, and a record with the new name",
+    "rename: a write before the next renames",
+}
 # What the client fills in when the server leaves it out.
 EMPTY = {"types": {}, "defaults": [], "triggers": [], "defaults_complete": True}
+
+
+ONLY_DRY_RUN = ("roles_changed", "outside", "older_versions", "reuse_risk")
 
 
 class Left(Exception):
@@ -86,8 +95,8 @@ def action_of(case: dict[str, Any]) -> Action:
     method, headers = case.get("method", "POST"), dict(case.get("headers", []))
     if path == "/v1/file":
         return file_action(case, method, query, headers)
-    if case["name"] == "add fields: a fill":
-        # Later cases need this change. The client selects its keys itself.
+    if case["name"] in CHANGES:
+        # The client selects its keys itself.
         del headers["Idempotency-Key"]
     if headers:
         raise Left("a header that the client never sends")
@@ -174,7 +183,13 @@ def of_info(info: lobsterdb.ServerInfo) -> dict[str, Any]:
 def of_added(result: Any) -> dict[str, Any]:
     """The client has an empty list, or None after a repeated answer, for a missing member."""
     parts = {name: getattr(result, name) for name in ("added_fields", "second_links")}
-    return {name: [with_others(one) for one in part] for name, part in parts.items() if part}
+    found = {name: [with_others(one) for one in part] for name, part in parts.items() if part}
+    if result.renamed:
+        found["renamed"] = [with_others(one) | {"field": one.field} for one in result.renamed]
+    for name in ("schema_kept", "note", *ONLY_DRY_RUN):
+        if getattr(result, name, None):
+            found[name] = getattr(result, name)
+    return found
 
 
 def text_of(value: Any, kind: str) -> Any:
@@ -284,9 +299,12 @@ def filled(body: Any) -> Any:
 
 def has_path(body: Any, path: str) -> bool:
     for name in path.split("."):
-        if not isinstance(body, dict) or name not in body:
+        if isinstance(body, list) and name.isdigit() and int(name) < len(body):
+            body = body[int(name)]
+        elif isinstance(body, dict) and name in body:
+            body = body[name]
+        else:
             return False
-        body = body[name]
     return True
 
 

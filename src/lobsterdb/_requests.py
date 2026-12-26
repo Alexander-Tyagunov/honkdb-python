@@ -192,7 +192,7 @@ def write(
         operation,
         "POST",
         "/v1/write",
-        functools.partial(_decode.write, adds_fields=_adds_fields(body)),
+        functools.partial(_decode.write, sent=_operations(body)),
         _json_body(operation, body),
         changes_data=True,
         can_retry=False,
@@ -206,7 +206,7 @@ def dry_run(changes: Sequence[Mapping[str, Any]]) -> Request[DryRunResult]:
         "dry_run",
         "POST",
         "/v1/write",
-        functools.partial(_decode.dry_run, adds_fields=_adds_fields(body)),
+        functools.partial(_decode.dry_run, sent=_operations(body)),
         _json_body("dry_run", body),
         # It saves nothing, but it goes to the address for writes. Only a read is sent again.
         can_retry=False,
@@ -455,9 +455,20 @@ def _problem_of_fields(change: object) -> str | None:
     return None
 
 
-def _adds_fields(body: dict[str, Any]) -> bool:
-    changes = body["changes"]
-    return any(isinstance(one, dict) and one.get("op") == "add_fields" for one in changes)
+def _problem_of_names(change: object) -> str | None:
+    """Looks at ``reuse_names``, in each operation."""
+    if not isinstance(change, dict) or "reuse_names" not in change:
+        return None
+    names = change["reuse_names"]
+    if isinstance(names, list) and names and all(isinstance(name, str) for name in names):
+        return None
+    return "reuse_names must be a list with at least one name. To use no name again, leave it out"
+
+
+def _operations(body: dict[str, Any]) -> frozenset[str]:
+    """The names of the operations. They tell which members the answer must have."""
+    names = [one.get("op") for one in body["changes"] if isinstance(one, dict)]
+    return frozenset(name for name in names if isinstance(name, str))
 
 
 def _changes(
@@ -473,7 +484,7 @@ def _changes(
                 detail=f"expected in change {position} must be a dictionary with at least one "
                 "field. For a write that compares nothing, leave expected out",
             )
-        problem = _problem_of_fields(change)
+        problem = _problem_of_fields(change) or _problem_of_names(change)
         if problem is not None:
             raise ConfigError(operation=operation, detail=f"in change {position}, {problem}")
     if any(_has_wrong_id(change) for change in copy):

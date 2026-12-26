@@ -142,8 +142,10 @@ class Keys(Base):
             return INFO if is_info(request) else next(ends)
 
         # The connection ends after each answer, so the first one is not complete.
+        # With a used connection, the write could go out just before the server closes it.
         server = self.false(reply, extra=lambda one: one.shutdown(2))
-        with kind(server.url, MARKER, write_keys=True) as client:
+        options = {"write_keys": True, "reuse_connections": False}
+        with kind(server.url, MARKER, **options) as client:
             self.assertEqual(client.write(WRITE).inserted_ids, [7])
         self.assertEqual(kinds_of(server), "iWiW")
 

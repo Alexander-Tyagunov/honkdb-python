@@ -376,8 +376,10 @@ class Contract(Attack):
         codes = list(itertools.chain(*lists))
         self.assertGreater(len(codes), 30)
         self.assertEqual(_call._NOT_SAVED | _call._OPEN, set(codes))
-        # The contract promises for all others that nothing was saved.
-        self.assertEqual(set(codes) - _call._NOT_SAVED, {"internal"})
+        # The contract promises for all others that nothing was saved. After the second one, the
+        # write is saved, so it must never come into that list.
+        others = {"internal", "saved_answer_unavailable"}
+        self.assertEqual(set(codes) - _call._NOT_SAVED, others)
 
     def test_only_the_reads_of_the_contract_are_sent_again(self) -> None:
         source = programs.PACKAGE / "conformance/openapi.yaml"

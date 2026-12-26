@@ -245,7 +245,7 @@ class Unknown(Attack):
             "edit": lambda c: c.edit("things", 1, ["n"], lambda _: runs.append(1) or {"n": 6}),
         }
         errors = [(status, "new_code") for status in (400, 401, 403, 408, 409, 413, 422, 429)]
-        errors += [(500, "new_code"), (503, "new_code"), (507, "new_code"), (409, "name_retired")]
+        errors += [(500, "new_code"), (503, "new_code"), (507, "new_code")]
         for (status, code), has_keys in itertools.product(errors, (False, True)):
             for name, call in calls.items():
 
@@ -288,11 +288,11 @@ class Unknown(Attack):
     @both
     def test_an_unknown_code_without_a_write(self, kind) -> None:
         for call in (lambda c: c.query("things"), lambda c: c.dry_run([NOTE])):
-            server = self.false(refusal(409, "name_retired"))
+            server = self.false(refusal(409, "new_code"))
             with kind(server.url, MARKER) as client:
                 error = self.fails(lobsterdb.RequestError, lambda c=client, call=call: call(c))
                 self.assertIs(type(error), lobsterdb.RequestError)
-                self.assertEqual(error.code, "name_retired")
+                self.assertEqual(error.code, "new_code")
                 self.assertIsNone(error.detail)
 
     @both
@@ -301,7 +301,7 @@ class Unknown(Attack):
             if request.startswith(b"GET /v1/info "):
                 return answer({"version": "9", "idempotency": {"seconds": 3600}})
             is_first = sum(one.startswith(b"POST") for one in server.requests) == 1
-            return None if is_first else refusal(409, "saved_answer_unavailable")
+            return None if is_first else refusal(409, "new_code")
 
         server = self.false(reply)
         with kind(server.url, MARKER, write_keys=True) as client:
@@ -316,7 +316,9 @@ class Unknown(Attack):
         with kind(server.url, server.token) as client:
             info = client.info()
             self.assertRegex(info.version, r"^[0-9]+\.[0-9]+\.[0-9]+")
-            self.assertEqual(info.schema_changes, ["add_fields"])
+            self.assertEqual(
+                info.schema_changes, ["add_fields", "rename_field", "rename_collection"]
+            )
             self.assertEqual(info.key_seconds, 3600)
             self.assertEqual(info.other["limits"]["file_bytes"], 25 << 20)
             self.assertEqual(len(idle_of(client)), 1)

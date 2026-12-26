@@ -32,6 +32,7 @@ ROLES = {
     "files.py": "write",
     "replace_file.py": "write",
     "add_fields.py": "write",
+    "rename_field.py": "write",
     "errors.py": "read",
     "connection.py": "read",
 }
@@ -73,7 +74,9 @@ class Examples(unittest.TestCase):
         self.addCleanup(server.close)
         return server
 
-    def run_example(self, name: str, url: str, token: str, **variables: str) -> str:
+    def run_example(
+        self, name: str, url: str, token: str, *arguments: str, **variables: str
+    ) -> str:
         code, count = ADDRESS.subn(f'"{url}"', (EXAMPLES / name).read_text())
         self.assertEqual(count, 1, name)
         (self.folder / name).write_text(code)
@@ -82,7 +85,7 @@ class Examples(unittest.TestCase):
             "PYTHONPATH": str(programs.PACKAGE / "src"),
             "PYTHONDONTWRITEBYTECODE": "1",
         }
-        return programs.run("python", name, cwd=self.folder, variables=variables)
+        return programs.run("python", name, *arguments, cwd=self.folder, variables=variables)
 
     def test_the_documents_have_the_code_of_the_files(self) -> None:
         blocks = CODE.findall(GUIDE)
@@ -110,6 +113,12 @@ class Examples(unittest.TestCase):
             with self.subTest(name):
                 output = self.run_example(name, server.url, tokens[ROLES[name]])
                 self.assertEqual(output, answer_in(GUIDE, name))
+        # The texts for a person can change, so the test compares the other lines.
+        shown = answer_in(GUIDE, "rename_field.py").splitlines()
+        tried = self.run_example("rename_field.py", server.url, tokens["write"]).splitlines()
+        self.assertEqual((tried[:2], tried[-1], len(tried)), (shown[:2], shown[-1], len(shown)))
+        saved = self.run_example("rename_field.py", server.url, tokens["write"], "save")
+        self.assertEqual(saved.splitlines()[-1], "saved")
         self.assertEqual(
             self.run_example("create_collection.py", server.url, tokens["write"]), ""
         )

@@ -220,6 +220,16 @@ class BusyError(LobsterError):
     default_code = "busy"
 
 
+class SavedAnswerUnavailableError(LobsterError):
+    """The write is saved, but the server cannot show its answer. Do not send it again.
+
+    An earlier try of this call saved it. Since then, the token lost a right that the answer needs.
+    It is neither a :class:`RequestError` nor an :class:`UnknownOutcomeError`.
+    """
+
+    default_code = "saved_answer_unavailable"
+
+
 class ServerError(LobsterError):
     """The server could not complete the request."""
 
@@ -321,6 +331,28 @@ class SecondLink:
 
 
 @dataclass(frozen=True, slots=True)
+class Renamed:
+    """A field or a collection that has another name now."""
+
+    collection: str
+    """The name of the collection, or its old name when the collection itself has a new one."""
+    field: str | None
+    """The old name of the field, or ``None`` for a collection."""
+    to: str
+    rules_changed: int
+    """The number of saved rules and unique groups that got a new text."""
+    links_changed: int
+    """The number of link fields that have the new name of their target."""
+    rules: list[str] | None = None
+    """The names of these rules and groups. Only a token with the role admin gets them. ``None``
+    means "not told"."""
+    roles_not_changed: list[str] | None = None
+    """The roles that keep their old text, because their rule does not work. ``None`` means that
+    there are none, or that the server did not tell them."""
+    other: Mapping[str, Any] = _others()
+
+
+@dataclass(frozen=True, slots=True)
 class WriteResult:
     """The answer to a write that is on the disk of the server."""
 
@@ -347,6 +379,15 @@ class WriteResult:
     earlier answer. ``None`` does not mean that there is no new field."""
     second_links: list[SecondLink] | None = field(default_factory=list)
     """Warnings about new links. It is ``None`` in the same case."""
+    renamed: list[Renamed] | None = field(default_factory=list)
+    """The new names, in the order of the changes. It is ``None`` in the same case."""
+    schema_kept: bool | None = False
+    """``True`` after an undo of a change that also changed the schema: the records have their
+    earlier values, and for example a new field stays. ``None`` when the server repeats an earlier
+    answer, which does not tell it."""
+    note: str | None = field(default=None, repr=False)
+    """After ``purge`` or ``remove_history``: a text with the next steps for the person who erases
+    data, because copies of the database still have it. Show it to them."""
     other: Mapping[str, Any] = _others()
     """The members of the answer that this version does not read, as the server wrote them."""
 
@@ -367,6 +408,19 @@ class DryRunResult:
     added_fields: list[AddedField] | None = field(default_factory=list)
     """The new fields, or ``None`` when the server does not tell them."""
     second_links: list[SecondLink] | None = field(default_factory=list)
+    renamed: list[Renamed] | None = field(default_factory=list)
+    """The new names, or ``None`` when the server does not tell them."""
+    schema_kept: bool = False
+    """``True`` for an undo that leaves the schema as it is, for example with a new field."""
+    roles_changed: list[str] | None = None
+    """The roles that could show something else after this change. ``None`` means that there are
+    none, or that the server did not tell them. Only a token with the role admin gets them."""
+    outside: str | None = field(default=None, repr=False)
+    """A text for a person: what keeps the old name after a rename, such as other programs."""
+    older_versions: str | None = field(default=None, repr=False)
+    """A text for a person: older versions of LobsterDB cannot open the database after this."""
+    reuse_risk: str | None = field(default=None, repr=False)
+    """A text for a person: the risk of ``reuse_names``."""
     other: Mapping[str, Any] = _others()
     """The members of the answer that this version does not read, as the server wrote them."""
 
@@ -414,8 +468,8 @@ class ServerInfo:
 
     version: str
     schema_changes: list[str]
-    """The operations that change the fields of a collection, such as ``add_fields``. It is empty
-    for a server without them."""
+    """The operations that change the fields or the name of a collection, such as ``add_fields`` and
+    ``rename_field``. It is empty for a server without them."""
     key_seconds: int | None
     """For how many seconds the server knows the key of a write, or ``None`` without keys."""
     other: Mapping[str, Any] = _others()

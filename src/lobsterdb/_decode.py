@@ -19,6 +19,7 @@ from ._model import (
     DryRunResult,
     HistoryPage,
     ProtocolError,
+    Renamed,
     Result,
     SecondLink,
     ServerInfo,
@@ -42,8 +43,10 @@ _HASH = re.compile(r"[0-9a-f]{64}")
 _CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 _STATES = ("before", "after", "record")
 # The members that a write and a dry run have.
-_BOTH = ("types", "triggers", "added_fields", "second_links")
-_ONLY_WRITE = ("defaults", "defaults_complete")
+_BOTH = ("types", "triggers", "added_fields", "second_links", "renamed", "schema_kept")
+_ONLY_WRITE = ("defaults", "defaults_complete", "note")
+_RENAMES = {"rename_field", "rename_collection"}
+_ONLY_DRY_RUN = ("roles_changed", "outside", "older_versions", "reuse_risk")
 # The most that LobsterDB sends: a JSON value can have 127 levels, and 4 more are around it.
 MAX_DEPTH = 131
 # The check of an answer has steps of this size. Between them, the call looks at its time limit.
@@ -485,7 +488,44 @@ def _new_fields(
     )
 
 
-def write(answer: Answer, adds_fields: bool = False) -> WriteResult:
+def _renamed(body: dict[str, Any], is_told: bool) -> list[Renamed] | None:
+    """Reads the new names, or returns ``None`` when the server should have sent them."""
+    if "renamed" not in body and not is_told:
+        return None
+    return [
+        Renamed(
+            collection=_get(source, "collection", str),
+            field=None if source.get("field", 0) is None else _get(source, "field", str),
+            to=_get(source, "to", str),
+            rules_changed=_get(source, "rules_changed", int),
+            links_changed=_get(source, "links_changed", int),
+            rules=_told(source, "rules"),
+            roles_not_changed=_told(source, "roles_not_changed"),
+            other=_others(
+                source,
+                "collection",
+                "field",
+                "to",
+                "rules_changed",
+                "links_changed",
+                "rules",
+                "roles_not_changed",
+            ),
+        )
+        for source in _list_of(body, "renamed", dict, [])
+    ]
+
+
+def _told(source: dict[str, Any], name: str) -> list[str] | None:
+    """Returns the names, or ``None`` when the server did not tell if there are some."""
+    return _list_of(source, name, str) if name in source else None
+
+
+def _text(body: dict[str, Any], name: str) -> str | None:
+    return _get(body, name, str) if name in body else None
+
+
+def write(answer: Answer, sent: frozenset[str] = frozenset()) -> WriteResult:
     body = _object(answer, _is_json_in_record)
     if body.get("committed") is not True:
         raise _wrong(detail="the answer does not say that the data is saved")
@@ -493,7 +533,7 @@ def write(answer: Answer, adds_fields: bool = False) -> WriteResult:
     types, defaults = _types(body), _list_of(body, "defaults", dict, [])
     _typed(answer, defaults, types)
     # A repeated answer does not have them, also when the write added some.
-    added_fields, second_links = _new_fields(body, not (is_replayed or adds_fields))
+    added_fields, second_links = _new_fields(body, not is_replayed and "add_fields" not in sent)
     return WriteResult(
         inserted_ids=_ids(body, is_replayed),
         change=_get(body, "change", int) if "change" in body else None,
@@ -504,17 +544,22 @@ def write(answer: Answer, adds_fields: bool = False) -> WriteResult:
         replayed=is_replayed,
         added_fields=added_fields,
         second_links=second_links,
+        renamed=_renamed(body, not is_replayed and _RENAMES.isdisjoint(sent)),
+        schema_kept=_get(body, "schema_kept", bool, False)
+        if "schema_kept" in body or not is_replayed
+        else None,
+        note=_text(body, "note"),
         other=_others(body, "committed", "inserted_ids", "change", *_BOTH, *_ONLY_WRITE),
     )
 
 
-def dry_run(answer: Answer, adds_fields: bool = False) -> DryRunResult:
+def dry_run(answer: Answer, sent: frozenset[str] = frozenset()) -> DryRunResult:
     body = _object(answer, _is_json_in_record)
     if body.get("dry_run") is not True or body.get("committed") is not False:
         raise _wrong(detail="the answer is not the one of a dry run")
     types, records = _types(body), _list_of(body, "records", dict)
     _typed(answer, records, types)
-    added_fields, second_links = _new_fields(body, not adds_fields)
+    added_fields, second_links = _new_fields(body, "add_fields" not in sent)
     return DryRunResult(
         types=types,
         records=records,
@@ -522,7 +567,13 @@ def dry_run(answer: Answer, adds_fields: bool = False) -> DryRunResult:
         triggers=_list_of(body, "triggers", dict, []),
         added_fields=added_fields,
         second_links=second_links,
-        other=_others(body, "committed", "dry_run", "records", "more", *_BOTH),
+        renamed=_renamed(body, _RENAMES.isdisjoint(sent)),
+        schema_kept=_get(body, "schema_kept", bool, False),
+        roles_changed=_told(body, "roles_changed"),
+        outside=_text(body, "outside"),
+        older_versions=_text(body, "older_versions"),
+        reuse_risk=_text(body, "reuse_risk"),
+        other=_others(body, "committed", "dry_run", "records", "more", *_BOTH, *_ONLY_DRY_RUN),
     )
 
 
