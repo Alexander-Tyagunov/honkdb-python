@@ -26,12 +26,13 @@ CASES = programs.PACKAGE / "conformance"
 MEMBERS = set("name method path token json parts headers raw times answer".split())
 ANSWER_MEMBERS = set("status code json has lacks headers text same_as".split())
 # The client has no operation for these. A new address must be here or in ``action_of``.
-OTHER_PATHS = {"/v1/schema", "/v1/export", "/v1/load", "/v1/none", "/metrics"}
-# The cases of these files need requests that a client cannot send, such as a load.
-OTHER_FILES = {"export", "hidden_schema", "labels", "load", "repeat", "schema"}
+OTHER_PATHS = {"/v1/none", "/metrics"}
+# The cases of this file select the key themselves, and a client does not let its caller do that.
+OTHER_FILES = {"repeat"}
 # Later cases need these changes, which have a key.
 CHANGES = {
     "add fields: a fill",
+    "labels with a key",
     "rename: a field, and a record with the new name",
     "rename: a write before the next renames",
 }
@@ -78,6 +79,22 @@ def token_of(case: dict[str, Any], tokens: dict[str, str]) -> str:
     return tokens[case["token"]]
 
 
+def load_of(case: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Returns the first line of a load and its changes."""
+
+    def once(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        if len(dict(pairs)) != len(pairs):
+            raise ValueError
+        return dict(pairs)
+
+    lines = body_of(case).removesuffix("\n").split("\n")
+    try:
+        head, *changes = [json.loads(line, object_pairs_hook=once) for line in lines]
+    except ValueError:
+        raise Left("a line that the client never writes") from None
+    return only(head, "dry_run", "reason", "create"), changes
+
+
 def param(value: Any) -> Any:
     if isinstance(value, dict):
         return lobsterdb.Param(value["type"], value["value"])
@@ -104,6 +121,15 @@ def action_of(case: dict[str, Any]) -> Action:
         return lambda client: of_info(client.info())
     if (method, path) == ("POST", "/v1/backup"):
         return lambda client: with_others(client.backup())
+    if (method, path) == ("GET", "/v1/schema"):
+        return lambda client: of_schema(client.schema())
+    if method == "POST" and path == "/v1/schema":
+        raise Left("another method")
+    if path == "/v1/load":
+        head, changes = load_of(case)
+        if head.pop("dry_run", False):
+            return lambda client: of_dry_load(client.dry_run_load(changes, **head))
+        return lambda client: of_load(client.load(changes, **head))
     if method != "POST":
         raise Left("another method")
     if "json" not in case:
@@ -114,6 +140,12 @@ def action_of(case: dict[str, Any]) -> Action:
         params = {name: param(value) for name, value in body.get("params", {}).items()}
         more = {name: body[name] for name in ("max_rows", "zone") if name in body}
         return lambda client: of_query(client.query(body["query"], params, **more))
+    if case["name"].startswith("numbers in json: read "):
+        raise Left("a case after a write that the client never sends")
+    if path == "/v1/export":
+        only(body, "query", "params", "zone")
+        params = {name: param(value) for name, value in body.get("params", {}).items()}
+        return lambda client: of_export(client.export(body["query"], params))
     if path == "/v1/write" and body.get("dry_run"):
         only(body, "changes", "dry_run")
         return lambda client: of_dry_run(client.dry_run(body["changes"]))
@@ -227,6 +259,48 @@ def of_query(result: lobsterdb.Result) -> dict[str, Any]:
     columns, types = list(result.columns), list(result.types)
     body = {"columns": columns, "types": types, "rows": rows, "stats": with_others(result.stats)}
     return body | dict(result.other)
+
+
+def of_export(export: Any) -> dict[str, Any]:
+    lines = [{"columns": list(export.columns), "types": list(export.types)}]
+    with export:
+        for row in export:
+            lines.append([text_of(v, k) for v, k in zip(row, export.types, strict=True)])
+    lines.append({"end": True, "rows": len(lines) - 1})
+    return {"$text": "".join(json.dumps(one, separators=(",", ":")) + "\n" for one in lines)}
+
+
+def of_dry_load(result: lobsterdb.LoadDryRun) -> dict[str, Any]:
+    return with_others(result) | {"committed": False, "dry_run": True}
+
+
+def of_load(result: lobsterdb.LoadResult) -> dict[str, Any]:
+    body = with_others(result) | {"committed": True}
+    assert body.pop("replayed") is False
+    refs = {label: text_of(id, "int") for label, id in body.pop("refs").items()}
+    return body | ({"refs": refs} if refs else {})
+
+
+def of_schema(schema: lobsterdb.Schema) -> dict[str, Any]:
+    body = with_others(schema)
+    if body.pop("is_history_told"):
+        days = {"days": schema.history.days} if schema.history else None
+        body["history"] = days and with_others(schema.history) | days
+    role = {"database_role": schema.caller.database_role}
+    body["caller"] = without_empty(with_others(schema.caller) | role, "can_remember")
+    collections = []
+    for one in schema.collections:
+        parts = with_others(one) | {"count": one.count}
+        parts["fields"] = [without_empty(with_others(field), "choices") for field in one.fields]
+        parts["computed"] = [with_others(part) for part in one.computed]
+        parts["checks"] = [with_others(part) for part in one.checks]
+        collections.append(without_empty(parts, "memory"))
+    return body | {"collections": collections}
+
+
+def without_empty(body: dict[str, Any], *names: str) -> dict[str, Any]:
+    """The client fills these members in when the server leaves them out."""
+    return {name: value for name, value in body.items() if value or name not in names}
 
 
 def of_entries(entries: list[dict], types: dict, collection: str | None = None) -> list[dict]:
@@ -385,12 +459,21 @@ def problems(wanted: dict[str, Any], status: int, body: dict[str, Any]) -> list[
 
 def without_id(case: dict[str, Any], body: dict[str, Any]) -> str:
     """The error can repeat the id that the client sent."""
-    changes = case.get("json", {}).get("changes") or [{}]
-    id = changes[0].get("id") or dict(parse_qsl(case["path"].partition("?")[2])).get("id")
+    changes = case.get("json", {}).get("changes") or []
+    if case["path"] == "/v1/load":
+        changes = load_of(case)[1]
+    ids = {change["id"] for change in changes if "id" in change}
+    ids |= {value for name, value in parse_qsl(case["path"].partition("?")[2]) if name == "id"}
     text = json.dumps(body, sort_keys=True)
-    for word in ("record", "orders") if id else ():
-        text = text.replace(f"{word} {id}", f"{word} $id")
+    for id in ids:
+        text = re.sub(rf"\b(record|orders) {re.escape(str(id))}\b", r"\1 $id", text)
     return text
+
+
+def same_part(answer: tuple[int, dict[str, Any]]) -> tuple[int, dict[str, Any]]:
+    """Each server gives a role another version of the schema."""
+    status, body = answer
+    return status, {n: v for n, v in body.items() if "caller" not in body or n != "version"}
 
 
 def prepare(case: dict[str, Any], client_of: Callable[[dict], Any]) -> tuple[Any, Action]:
@@ -479,7 +562,8 @@ class Conformance(unittest.TestCase):
             text = without_id(case, body)
             if earlier.get(case["answer"].get("same_as"), text) != text:
                 wrong.append("not the same as the earlier case")
-            if other and self.send(other(case), case, action) != (status, body):
+            again = self.send(other(case), case, action) if other else (status, body)
+            if same_part(again) != same_part((status, body)):
                 wrong.append("hidden data changes the answer")
             earlier[case["name"]] = text
             if wrong:
@@ -498,8 +582,8 @@ class Conformance(unittest.TestCase):
         for name in names:
             with self.subTest(file=name):
                 if name in OTHER_FILES:
-                    paths = {case["path"].partition("?")[0] for case in read(name)["cases"]}
-                    self.assertTrue(paths & OTHER_PATHS)
+                    sent = [dict(case.get("headers", [])) for case in read(name)["cases"]]
+                    self.assertTrue(any("Idempotency-Key" in headers for headers in sent))
                     continue
                 counts = self.check(kind, name)
                 self.doCleanups()

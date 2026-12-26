@@ -37,6 +37,9 @@ ROLES = {
     "memory.py": "write",
     "memory_links.py": "write",
     "try_pattern.py": "read",
+    "schema.py": "read",
+    "export.py": "read",
+    "load.py": "write",
     "errors.py": "read",
     "connection.py": "read",
 }
@@ -112,8 +115,8 @@ class Examples(unittest.TestCase):
     def test_the_answers_are_those_of_the_guide(self) -> None:
         server = self.serve()
         tokens = {role: server.add_token(role, role) for role in ("read", "write")}
-        reads = ("query.py", "query_async.py", "errors.py", "try_pattern.py")
-        for name in (*reads, "edit.py", "write.py", "add_fields.py"):
+        reads = [name for name, role in ROLES.items() if role == "read" and name != "connection.py"]
+        for name in (*reads, "edit.py", "write.py", "add_fields.py", "load.py"):
             with self.subTest(name):
                 output = self.run_example(name, server.url, tokens[ROLES[name]])
                 self.assertEqual(output, answer_in(GUIDE, name))

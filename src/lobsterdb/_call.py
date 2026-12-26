@@ -12,10 +12,11 @@ import traceback
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from itertools import pairwise
-from typing import Any, Generic, TypeVar
+from typing import Any, Generic, Protocol, TypeVar
 
 from . import _clock, _fork
 from ._decode import check, request_id, server_error
+from ._export import MAX_TIME, ExportAnswer, Rows
 from ._http import CHECK_FAILED, Answer
 from ._model import (
     AuthError,
@@ -153,6 +154,12 @@ class Wait:
     seconds: float
 
 
+class Closes(Protocol):
+    """A connection."""
+
+    def close(self) -> None: ...
+
+
 class Call(Generic[T]):
     """One operation with all its attempts. It decides if there is another one."""
 
@@ -161,6 +168,8 @@ class Call(Generic[T]):
     ) -> None:
         self.process, self.request = process, request
         usual = limits.file_timeout if request.is_file else limits.timeout
+        if request.is_export:
+            usual = MAX_TIME
         self.time_limit = usual if timeout is None else check_time(timeout)
         self._start = _clock.now()
         self.end_time = time.monotonic() + self.time_limit
@@ -173,6 +182,8 @@ class Call(Generic[T]):
         self._max_values = limits.max_values
         self._can_reuse = limits.reuse_connections
         self._value: T
+        # The connection of an export, which the program reads to its end.
+        self.kept: Closes | None = None
         # The error that this call decided on. Any other one comes from outside.
         self.verdict: LobsterError | None = None
         self._left: BaseException | None = None
@@ -210,6 +221,9 @@ class Call(Generic[T]):
         While a write is open, an error of this package from outside, such as one of another
         client, would say that nothing is saved. So the caller gets another error with this cause.
         """
+        if self.kept is not None:
+            # The rest of an answer is on it, so nobody can use it again.
+            self.kept.close()
         if stop is self._left:
             return stop
         stop = stop.with_traceback(None)
@@ -264,6 +278,8 @@ class Call(Generic[T]):
 
     def _answer(self, check: str, sink: Callable[[bytes], object] | None) -> Answer:
         request = self.request
+        if request.is_export:
+            return ExportAnswer(request.max_answer, self._max_values, check)
         answer = Answer(request.max_answer, self._max_values, check, sink, request.is_file)
         answer.end_time = self.end_time
         return answer
@@ -296,6 +312,13 @@ class Call(Generic[T]):
             answer.headers.pop(b"lobster-replayed", None)
         self._value = self.request.decode(answer)
         return can_reuse
+
+    def keeps(self, answer: Answer, connection: Closes) -> bool:
+        """Does the program read more from the connection after this accepted answer?"""
+        if answer.status != 200 or not isinstance(self._value, Rows):
+            return False
+        self._value.call, self.kept = self, connection
+        return True
 
     def finish(self, answer: Answer) -> T | Wait:
         """Returns the value, or the time until the next attempt, or raises an error."""
@@ -342,6 +365,15 @@ class Call(Generic[T]):
                 raise self.end(error)
             self.needs_new = True
         return self._wait(error, None)
+
+    def stopped(self, source: BaseException) -> BaseException:
+        """Returns the error for a program that reads an export. There is no other attempt.
+
+        A second export would show another moment, so rows could be missing or come two times.
+        """
+        if isinstance(source, Exception) and not is_foreign(source):
+            source = self.copied() or self.end(self.known(source))
+        return self.leave(source)
 
     def unknown(self, error: LobsterError, more: str = "") -> UnknownOutcomeError:
         return UnknownOutcomeError(

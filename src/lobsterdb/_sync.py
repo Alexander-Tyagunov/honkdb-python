@@ -13,7 +13,8 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from types import TracebackType
 from typing import Any, NoReturn, Self, TypeVar
 
-from . import _call, _decode, _edit, _fork, _keys, _requests
+from . import _call, _decode, _edit, _export, _fork, _keys, _requests
+from ._export import Rows
 from ._http import Answer
 from ._model import (
     BackupResult,
@@ -23,6 +24,8 @@ from ._model import (
     DryRunResult,
     Hidden,
     HistoryPage,
+    LoadDryRun,
+    LoadResult,
     LobsterError,
     Missing,
     NoFile,
@@ -32,6 +35,7 @@ from ._model import (
     RequestTimeout,
     Result,
     SavedNote,
+    Schema,
     ServerInfo,
     Vector,
     WriteResult,
@@ -80,9 +84,12 @@ class _Connection:
         self._socket.settimeout(_left(end))
         # The token has no variable here, because a tool for errors can show the variables.
         self._socket.sendall(head + (secret.reveal() if secret else b"") + b"\r\n" + body)
-        while not answer.is_done:
-            self._socket.settimeout(_left(end))
-            answer.feed(self._socket.recv(_READ))
+        while not answer.is_ready:
+            self.read(answer, end)
+
+    def read(self, answer: Answer, end: float) -> None:
+        self._socket.settimeout(_left(end))
+        answer.feed(self._socket.recv(_READ))
 
     def is_quiet(self) -> bool:
         """Returns ``True`` when the server did not close and did not send anything."""
@@ -152,6 +159,85 @@ def _connect(endpoint: Endpoint, end: float, process: int) -> socket.socket:
                 raise
             last = error
     raise last
+
+
+class Export:
+    """The rows of an export, one after the other. Use it in ``with``, and in one loop.
+
+    **The rows are complete only after the normal end of the loop.** After any error in the loop,
+    rows are missing. The rows have the same values as those of a query.
+
+    A second loop is an error. When the program stops earlier, the connection closes.
+    """
+
+    def __init__(self, rows: Rows) -> None:
+        assert rows.call is not None
+        # Without a reference in both directions, the connection closes with the last reference.
+        self._call, rows.call = rows.call, None
+        self._rows = rows
+        self._has_begun = self._is_closed = False
+        self.columns, self.types = rows.columns, rows.types
+
+    def __repr__(self) -> str:
+        return f"{type(self).__name__}({len(self.columns)} columns)"
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(
+        self,
+        kind: type[BaseException] | None,
+        error: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        self.close()
+
+    def close(self) -> None:
+        """Closes the connection. The other rows do not come any more."""
+        self._is_closed = True
+        if self._call.kept is not None:
+            self._call.kept.close()
+
+    def __iter__(self) -> Iterator[list[Any]]:
+        self._begin()
+        return self._read()
+
+    def records(self) -> Iterator[dict[str, Any]]:
+        """Gives each row as a dictionary with the names of the columns."""
+        names = _export.names_of(self.columns)
+        self._begin()
+        return (dict(zip(names, row, strict=True)) for row in self._read())
+
+    def _begin(self) -> None:
+        if self._has_begun:
+            # An empty loop would look like an empty collection.
+            raise ConfigError("already_read", operation="export", detail=_export.ALREADY_READ)
+        self._has_begun = True
+
+    def _read(self) -> Iterator[list[Any]]:
+        try:
+            while (row := self._next()) is not None:
+                yield row
+        finally:
+            self.close()
+
+    def _next(self) -> list[Any] | None:
+        """Returns the next row, or ``None`` at the normal end."""
+        try:
+            while True:
+                if self._is_closed:
+                    raise inner(ConfigError("export_closed"))
+                _left(self._call.end_time)
+                row = self._rows.take()
+                if row is not None or self._rows.is_complete:
+                    return row
+                connection = self._call.kept
+                assert isinstance(connection, _Connection)
+                connection.read(self._rows.answer, self._call.end_time)
+        except BaseException as stop:
+            failure = stop
+        self._is_closed = True
+        raise self._call.stopped(failure)
 
 
 class Client:
@@ -363,6 +449,68 @@ class Client:
     ) -> DryRunResult:
         """Checks the changes and shows each record before and after, but saves nothing."""
         return self._run(self._new_call(os.getpid(), _requests.dry_run(changes), timeout))
+
+    def load(
+        self,
+        changes: Sequence[Mapping[str, Any]],
+        *,
+        create: Mapping[str, Any] | Missing = Missing.MISSING,
+        reason: str | None = None,
+        timeout: float | None = None,
+    ) -> LoadResult:
+        """Saves many inserts, updates and deletes in one transaction, or none.
+
+        ``create`` makes a new collection in the same transaction. It has the members of the
+        operation ``create_collection``. An ``insert`` can have a label in ``ref``, and a later
+        change can have a link to its record with ``Ref(label)``.
+
+        It is a write: see :meth:`write` for :class:`UnknownOutcomeError` and ``write_keys``.
+        """
+        return self._run(
+            self._new_call(os.getpid(), _requests.load(changes, create, reason), timeout)
+        )
+
+    def dry_run_load(
+        self,
+        changes: Sequence[Mapping[str, Any]],
+        *,
+        create: Mapping[str, Any] | Missing = Missing.MISSING,
+        timeout: float | None = None,
+    ) -> LoadDryRun:
+        """Checks a load, but saves nothing."""
+        return self._run(
+            self._new_call(os.getpid(), _requests.dry_run_load(changes, create), timeout)
+        )
+
+    def export(
+        self,
+        text: str,
+        params: Mapping[str, Any] | None = None,
+        *,
+        zone: str | None = None,
+        timeout: float | None = None,
+    ) -> Export:
+        """Gives all rows of a query, one after the other, from one moment.
+
+        For example ``with client.export("orders | select id") as export:`` and in it
+        ``for row in export:``. **Rows are missing when the loop ends with an error.** Wait
+        for its normal end before you use what you saved. See :class:`Export`.
+
+        The time limit is 660 seconds for all rows, together with your own work in the loop. While
+        you read the rows, the export has a connection that ``max_connections`` does not count.
+        """
+        return Export(
+            self._run(
+                self._new_call(os.getpid(), _requests.export(text, params, zone), timeout)
+            )
+        )
+
+    def schema(self, *, timeout: float | None = None) -> Schema:
+        """Returns the collections, fields and rules that the token can see.
+
+        A name that is missing there can still be taken.
+        """
+        return self._run(self._new_call(os.getpid(), _requests.schema(), timeout))
 
     def describe(self, *, timeout: float | None = None) -> str:
         """Returns the collections, fields, links and rules as text."""
@@ -694,7 +842,9 @@ class Client:
                 stop = error.with_traceback(None)
             else:
                 # From here on, another thread can have the connection, so no error closes it.
-                if can_reuse:
+                if call.keeps(answer, connection):
+                    pass
+                elif can_reuse:
                     pool.idle.append(connection)
                     # ``close`` can come at the same time, and did perhaps not see it.
                     if self._is_closed:

@@ -626,6 +626,10 @@ class WithoutKeys(Base):
             "forget": lambda c: c.forget(1, 1),
             "recall": lambda c: c.recall(),
             "try_pattern": lambda c: c.try_pattern("a"),
+            "schema": lambda c: c.schema(),
+            "export": lambda c: c.export("b", timeout=60),
+            "load": lambda c: c.load(WRITE),
+            "dry_run_load": lambda c: c.dry_run_load(WRITE),
             "query": lambda c: c.query("b"),
             "edit": lambda c: c.edit("b", 1, ["n"], lambda _: {"n": 2}),
         }

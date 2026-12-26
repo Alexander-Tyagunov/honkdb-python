@@ -100,6 +100,11 @@ class Answer:
         self._step = self._head
 
     @property
+    def is_ready(self) -> bool:
+        """Can the caller go on? An export is ready with each complete line."""
+        return self.is_done
+
+    @property
     def body(self) -> bytes:
         return bytes(self._body)
 

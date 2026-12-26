@@ -33,7 +33,9 @@ class ServerMessage:
     message: str = field(repr=False)
     hint: str | None = field(default=None, repr=False)
     position: int | None = None
-    """The number of the change with the problem, starting with 1."""
+    """The number of the change with the problem, starting with 1. After ``load`` and
+    ``dry_run_load``, it is the number of the line. Line 1 has ``create`` and ``reason``, so the
+    first change is in line 2."""
     start: int | None = None
     """The first byte of the error in the UTF-8 form of the query."""
     end: int | None = None
@@ -72,6 +74,20 @@ class Vector:
 
     model: str
     values: Sequence[float] = field(repr=False)
+
+
+@dataclass(frozen=True, slots=True)
+class Ref:
+    """The value for a link to a record that an earlier change of the same ``load`` inserts.
+
+    ``label`` is the text that the ``insert`` has in ``ref``.
+    """
+
+    label: str = field(repr=False)
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.label, str) or not self.label:
+            raise ConfigError(detail="the label of a Ref must be a text that is not empty")
 
 
 class NoFile(enum.Enum):
@@ -626,5 +642,136 @@ class ServerInfo:
     """For how many seconds the server knows the key of a write, or ``None`` without keys."""
     memory: bool = False
     """``True`` when the server has the memory for agents."""
+    request_bytes: int | None = None
+    """The most bytes of a request, or ``None`` when the server does not tell it."""
+    load_bytes: int | None = None
+    """The most bytes of a ``load``, in the same way. It depends on the memory of the server."""
     other: Mapping[str, Any] = _others()
     """The other members of the answer, such as ``limits``, as the server wrote them."""
+
+
+@dataclass(frozen=True, slots=True)
+class LoadResult:
+    """The answer to a load that is on the disk of the server."""
+
+    change: int | None
+    """The number of the change, or ``None`` when the database keeps no history."""
+    inserted: int
+    updated: int
+    deleted: int
+    refs: dict[str, int] | None = field(repr=False)
+    """The id of the new record for each label. A label that is not here belongs to a record that is
+    saved, but that the token cannot read. ``None`` means that the server did not tell the ids, as
+    when it repeats an earlier answer. The load is saved then too, so do not send it again."""
+    replayed: bool
+    """``True`` when an earlier try of this call had already saved the load."""
+    other: Mapping[str, Any] = _others()
+
+
+@dataclass(frozen=True, slots=True)
+class LoadDryRun:
+    """What a load would do. Nothing was saved."""
+
+    inserted: int
+    updated: int
+    deleted: int
+    roles_changed: list[str] | None = None
+    """The roles of the database that a new collection would change. Only a token with the role
+    admin gets them. ``None`` means "not told"."""
+    other: Mapping[str, Any] = _others()
+
+
+@dataclass(frozen=True, slots=True)
+class SchemaHistory:
+    """The history that the database keeps."""
+
+    days: int | None
+    """``None`` means that it keeps the history for ever."""
+    other: Mapping[str, Any] = _others()
+
+
+@dataclass(frozen=True, slots=True)
+class SchemaCaller:
+    """The token that asked."""
+
+    name: str = field(repr=False)
+    role: str
+    database_role: str | None = field(repr=False)
+    can_remember: bool = False
+    """``True`` when the token can use ``remember`` and ``forget``."""
+    other: Mapping[str, Any] = _others()
+
+
+@dataclass(frozen=True, slots=True)
+class SchemaField:
+    """A field of a collection. Its ``repr`` shows no names, because they can be private."""
+
+    name: str = field(repr=False)
+    type: str = field(repr=False)
+    """The name of the type, as in ``types`` of a query. A link has the name of its target."""
+    choices: list[str] = field(repr=False)
+    indexed: bool
+    required: bool
+    unique: bool
+    default: Any = field(default=None, repr=False)
+    """As in the JSON of the server, and not with the type of the field. A date can have the text
+    ``today()``."""
+    default_expression: str | None = field(default=None, repr=False)
+    auto: str | None = None
+    other: Mapping[str, Any] = _others()
+
+
+@dataclass(frozen=True, slots=True)
+class SchemaComputed:
+    """A field that the server computes."""
+
+    name: str = field(repr=False)
+    type: str = field(repr=False)
+    expression: str = field(repr=False)
+    other: Mapping[str, Any] = _others()
+
+
+@dataclass(frozen=True, slots=True)
+class SchemaCheck:
+    """A condition that each record must fulfil."""
+
+    condition: str = field(repr=False)
+    message: str | None = field(default=None, repr=False)
+    other: Mapping[str, Any] = _others()
+
+
+@dataclass(frozen=True, slots=True)
+class SchemaCollection:
+    """A collection that the token can see."""
+
+    name: str = field(repr=False)
+    access: str
+    """``read`` or ``write``. Only ``write`` permits a change."""
+    memory: bool
+    """``True`` for the collection with the notes of agents."""
+    is_filtered: bool
+    """``True`` when a role of the database shows the token only some records."""
+    count: int | None
+    """The number of records, or ``None`` when ``is_filtered`` is ``True``."""
+    fields: list[SchemaField] = field(repr=False)
+    computed: list[SchemaComputed] = field(repr=False)
+    checks: list[SchemaCheck] = field(repr=False)
+    unique_together: list[list[str]] = field(repr=False)
+    """Groups of fields whose values are together in one record only."""
+    other: Mapping[str, Any] = _others()
+
+
+@dataclass(frozen=True, slots=True)
+class Schema:
+    """The collections and rules that the token can see. A name that is not here can still exist."""
+
+    version: str
+    """A text that changes when a part of the schema changes, apart from ``count``."""
+    zone: str
+    is_history_told: bool
+    """``False`` when the server does not tell the token if the database keeps a history."""
+    history: SchemaHistory | None
+    """``None`` when the database keeps no history, or when ``is_history_told`` is ``False``."""
+    caller: SchemaCaller
+    collections: list[SchemaCollection]
+    other: Mapping[str, Any] = _others()

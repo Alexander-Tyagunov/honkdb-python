@@ -94,6 +94,10 @@ class Check(Attack):
             lambda client: client.remember("a", "b"),
             lambda client: client.recall(),
             lambda client: client.try_pattern("a"),
+            lambda client: client.schema(),
+            lambda client: client.export("things"),
+            lambda client: client.load(WRITE),
+            lambda client: client.dry_run_load(WRITE),
             lambda client: client.forget(1, 1),
             lambda client: client.history(),
             lambda client: client.upload_file("a", 1, "b", **upload),
@@ -111,8 +115,8 @@ class Check(Attack):
                     pass
             self.assertEqual(len(silent.requests), count + 1)
         requests = server.requests + silent.requests
-        self.assertEqual(len(requests), 44)
-        self.assertEqual(len({check_of(request) for request in requests}), 44)
+        self.assertEqual(len(requests), 48)
+        self.assertEqual(len({check_of(request) for request in requests}), 48)
         self.assertTrue(all(request.count(b"Request-Check") == 1 for request in requests))
 
     @both
