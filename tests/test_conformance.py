@@ -26,7 +26,7 @@ CASES = programs.PACKAGE / "conformance"
 MEMBERS = set("name method path token json parts headers raw times answer".split())
 ANSWER_MEMBERS = set("status code json has lacks headers text same_as".split())
 # The client has no operation for these. A new address must be here or in ``action_of``.
-OTHER_PATHS = {"/v1/schema", "/v1/export", "/v1/load", "/v1/none", "/metrics", "/v1/pattern"}
+OTHER_PATHS = {"/v1/schema", "/v1/export", "/v1/load", "/v1/none", "/metrics"}
 # The cases of these files need requests that a client cannot send, such as a load.
 OTHER_FILES = {"export", "hidden_schema", "labels", "load", "repeat", "schema"}
 # Later cases need these changes, which have a key.
@@ -129,6 +129,10 @@ def action_of(case: dict[str, Any]) -> Action:
         if "vector" in more:
             more["vector"] = lobsterdb.Vector(**more["vector"])
         return lambda client: of_recall(client.recall(**more))
+    if path == "/v1/pattern":
+        column = only(body, "pattern", "values", "column").get("column", {})
+        texts = body.get("values", [])
+        return lambda client: of_pattern(client.try_pattern(body["pattern"], texts, **column))
     if path == "/v1/history":
         more = dict(only(body, "collection", "id", "change", "before", "limit"))
         if "id" in more:
@@ -271,6 +275,16 @@ def of_recall(result: lobsterdb.RecallResult) -> dict[str, Any]:
         notes.append({n: v for n, v in body.items() if n != "pinned" or v})
     body = {"notes": notes, "more": result.more, "from_others": result.from_others}
     return body | dict(result.other)
+
+
+def of_pattern(result: lobsterdb.PatternResult) -> dict[str, Any]:
+    body = with_others(result)
+    body |= {name: [with_others(one) for one in body[name]] for name in ("parts", "values")}
+    if result.column:
+        examples = [with_others(one) for one in result.column.examples]
+        examples = [one | {"id": text_of(one["id"], "int")} for one in examples]
+        body["column"] = with_others(result.column) | {"examples": examples}
+    return body
 
 
 def of_history(page: lobsterdb.HistoryPage) -> dict[str, Any]:

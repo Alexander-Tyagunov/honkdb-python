@@ -19,6 +19,11 @@ from ._model import (
     DryRunResult,
     HistoryPage,
     Note,
+    PatternColumn,
+    PatternExample,
+    PatternFit,
+    PatternPart,
+    PatternResult,
     ProtocolError,
     RecallResult,
     Renamed,
@@ -531,12 +536,12 @@ def _text(body: dict[str, Any], name: str) -> str | None:
     return _get(body, name, str) if name in body else None
 
 
-def _note_id(source: dict[str, Any]) -> int:
+def _record_id(source: dict[str, Any]) -> int:
     try:
         return _to_id(source.get("id"))
     except ValueError:
         pass
-    raise _wrong(detail="the answer has no valid 'id' of a note")
+    raise _wrong(detail="the answer has no valid 'id'")
 
 
 def _note_version(source: dict[str, Any]) -> int:
@@ -556,7 +561,7 @@ def _saved_notes(body: dict[str, Any], count: int, is_tried: bool) -> list[Saved
     return [
         SavedNote(
             # Only a dry run has a note without an id: a new one.
-            id=None if is_tried and source.get("id", "") is None else _note_id(source),
+            id=None if is_tried and source.get("id", "") is None else _record_id(source),
             version=_note_version(source),
             changed=_get(source, "changed", bool),
             other=_others(source, "id", "version", "changed"),
@@ -657,12 +662,76 @@ def _note(source: dict[str, Any]) -> Note:
     texts = {name: _get(source, name, str) for name in _NOTE}
     texts |= {name: _get(source, name, str) for name in _MORE if name in source}
     return Note(
-        id=_note_id(source),
+        id=_record_id(source),
         version=_note_version(source),
         pinned=_get(source, "pinned", bool, False),
         links=_note_links(source),
         other=_others(source, "id", "version", "pinned", "links", *_NOTE, *_MORE),
         **texts,
+    )
+
+
+def tried_pattern(answer: Answer, count: int, has_field: bool) -> PatternResult:
+    body = _object(answer)
+    parts = [
+        PatternPart(
+            start=_count(source, "start"),
+            end=_count(source, "end"),
+            level=_count(source, "level"),
+            text=_get(source, "text", str),
+            other=_others(source, "start", "end", "level", "text"),
+        )
+        for source in _list_of(body, "parts", dict)
+    ]
+    values = [
+        PatternFit(**_fit(source), other=_others(source, "fits", "stops_at"))
+        for source in _list_of(body, "values", dict)
+    ]
+    if len(values) != count:
+        raise _wrong(detail="the answer has not one result for each text")
+    if has_field != ("column" in body):
+        # Without this check, a program could believe that the field was tried.
+        raise _wrong(detail="the answer does not fit the question about a field")
+    return PatternResult(
+        parts=parts,
+        values=values,
+        column=_pattern_column(_get(body, "column", dict)) if has_field else None,
+        other=_others(body, "parts", "values", "column"),
+    )
+
+
+def _count(source: dict[str, Any], name: str) -> int:
+    if (number := _get(source, name, int)) < 0:
+        raise _wrong(detail=f"the answer has no valid '{name}'")
+    return number
+
+
+def _fit(source: dict[str, Any]) -> dict[str, Any]:
+    fits = _get(source, "fits", bool)
+    stops_at = _count(source, "stops_at") if "stops_at" in source else None
+    if fits and stops_at is not None:
+        raise _wrong(detail="the answer has a text that fits and does not fit")
+    return {"fits": fits, "stops_at": stops_at}
+
+
+def _pattern_column(source: dict[str, Any]) -> PatternColumn:
+    examples = [
+        PatternExample(
+            id=_record_id(one),
+            value=_get(one, "value", str),
+            cut=_get(one, "cut", bool),
+            **_fit(one),
+            other=_others(one, "id", "value", "cut", "fits", "stops_at"),
+        )
+        for one in _list_of(source, "examples", dict)
+    ]
+    return PatternColumn(
+        fits=_count(source, "fits"),
+        breaks=_count(source, "breaks"),
+        empty=_count(source, "empty"),
+        examples=examples,
+        condition=_get(source, "condition", str),
+        other=_others(source, "fits", "breaks", "empty", "examples", "condition"),
     )
 
 

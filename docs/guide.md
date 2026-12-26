@@ -547,6 +547,51 @@ the file has 15 bytes now
   `invalid_value`.
 - **Keep a hash as private as the file.** Who has the hash and a copy of some file can find out that they are the same.
 
+## Try a pattern
+
+`matches` in a query or a check takes a pattern. `try_pattern` explains one, and tries it on texts and on the values of
+a field. It changes nothing.
+
+```python
+import os
+
+import lobsterdb
+
+with lobsterdb.Client("http://127.0.0.1:7600", os.environ["LOBSTER_TOKEN"]) as db:
+    try:
+        tried = db.try_pattern(
+            "[A-Z]{2}", ["DE", "De", "D"], collection="customers", field="country"
+        )
+    except lobsterdb.LobsterError as error:
+        raise SystemExit(f"No answer: {error}") from None
+for part in tried.parts:
+    print("  " * part.level + part.text)
+for value in tried.values:
+    print(value.fits, value.stops_at)
+assert tried.column
+print(tried.column.fits, "fit,", tried.column.breaks, "do not")
+```
+
+```text
+exactly 2 times: a capital letter A-Z
+True None
+False 1
+False None
+5000 fit, 0 do not
+```
+
+- **This part is a draft in LobsterDB.** Names and rules can change.
+- **Ask the server, and not `re`.** The patterns of Python have other rules, so a text can fit there and not here.
+- `values` in the result has one line for each text, in their order. `stops_at` is the byte of the first character that
+  does not fit, in the UTF-8 form of the text. When it is `None` and `fits` is `False`, the text ends too early.
+- With `collection` and `field`, `column` has the numbers of records that fit, that do not, and that have no value.
+  `examples` has the first 20 that do not fit. `condition` is the text for a check, for the case that nothing breaks it.
+- **A token with a role of the database gets only the records that it can see.** Others can still break the pattern.
+- The client refuses a collection without a field, and a field without a collection. A name that got lost would look
+  like a field without a problem.
+- One call takes at most 20 texts with 64 KiB together. A pattern has at most 1,000 bytes.
+- `value` of an example and `condition` can be private. The `repr` of a result does not show them.
+
 ## Memory for agents
 
 **This part is a draft in LobsterDB.** Names and rules can change.

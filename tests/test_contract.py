@@ -192,6 +192,7 @@ class Contract(Attack):
             "history": (lambda c: c.history(), 3),
             "download": (lambda c: c.download_file("a", 1, "f"), 3),
             "recall": (lambda c: c.recall(), 3),
+            "try_pattern": (lambda c: c.try_pattern("a"), 3),
             "write": (lambda c: c.write(WRITE), 1),
             "remember": (lambda c: c.remember("a", "b"), 1),
             "forget": (lambda c: c.forget(1, 1), 1),
@@ -427,6 +428,7 @@ class Contract(Attack):
             "remember": _requests.remember("a", "b", {}, None),
             "forget": _requests.forget(1, 1, None),
             "recall": _requests.recall({}),
+            "try_pattern": _requests.try_pattern("a", [], "b", "c"),
             "history": _requests.history(None, None, None, None, None),
             "upload_file": _requests.upload_file("a", 1, "f", "n", b"", None),
             "download_file": _requests.download_file("a", 1, "f"),
@@ -467,6 +469,7 @@ class Contract(Attack):
             "backup": ["/v1/backup"],
             "download_file": ["/v1/file"],
             "recall": ["/v1/recall"],
+            "try_pattern": ["/v1/pattern"],
         }
         has = set(itertools.chain(*calls.values()))
         for kind in (lobsterdb.Client, lobsterdb.AsyncClient):
@@ -475,9 +478,7 @@ class Contract(Attack):
         # The list can be older than this client, so it says "later" for the newest calls.
         self.assertLessEqual(wanted, has)
         self.assertLessEqual(has - wanted, later)
-        self.assertEqual(
-            later - has, {"/v1/schema", "/v1/export", "/v1/load", "/v1/pattern"}
-        )
+        self.assertEqual(later - has, {"/v1/schema", "/v1/export", "/v1/load"})
 
 
 if __name__ == "__main__":

@@ -510,6 +510,74 @@ class RecallResult:
 
 
 @dataclass(frozen=True, slots=True)
+class PatternPart:
+    """What one part of a pattern means."""
+
+    start: int
+    """The first byte of the part, in the UTF-8 form of the pattern."""
+    end: int
+    level: int
+    """0 for a part of the pattern itself, 1 for a part in a group, and so on."""
+    text: str = field(repr=False)
+    other: Mapping[str, Any] = _others()
+
+
+@dataclass(frozen=True, slots=True)
+class PatternFit:
+    """Does a text fit the pattern?"""
+
+    fits: bool
+    stops_at: int | None = None
+    """The byte of the first character that does not fit, in the UTF-8 form of the text. It is
+    ``None`` when the text fits, and also when it ends too early."""
+    other: Mapping[str, Any] = _others()
+
+
+@dataclass(frozen=True, slots=True)
+class PatternExample:
+    """A record whose value does not fit."""
+
+    id: int
+    value: str = field(repr=False)
+    cut: bool
+    """``True`` when ``value`` is only the start of the text."""
+    fits: bool
+    stops_at: int | None = None
+    """See :class:`PatternFit`."""
+    other: Mapping[str, Any] = _others()
+
+
+@dataclass(frozen=True, slots=True)
+class PatternColumn:
+    """The numbers of records whose value fits, breaks the pattern or is empty.
+
+    A token with a role of the database gets only the records that it can see. Others can still
+    break the pattern.
+    """
+
+    fits: int
+    breaks: int
+    empty: int
+    examples: list[PatternExample] = field(repr=False)
+    """The first records that do not fit, at most 20."""
+    condition: str = field(repr=False)
+    """The text for a check in ``set_checks``."""
+    other: Mapping[str, Any] = _others()
+
+
+@dataclass(frozen=True, slots=True)
+class PatternResult:
+    """What a pattern means, and what fits it. Its ``repr`` shows no pattern and no value."""
+
+    parts: list[PatternPart]
+    values: list[PatternFit]
+    """One for each text, in their order."""
+    column: PatternColumn | None = None
+    """The values of the field, or ``None`` when you did not ask for one."""
+    other: Mapping[str, Any] = _others()
+
+
+@dataclass(frozen=True, slots=True)
 class HistoryPage:
     """A part of the history, with the newest change first."""
 

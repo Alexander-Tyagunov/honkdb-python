@@ -76,6 +76,17 @@ BODIES: dict[str, Any] = {
         "more": 0,
         "from_others": 0,
     },
+    "try_pattern": {
+        "parts": [{"start": 0, "end": 1, "level": 0, "text": "x"}],
+        "values": [{"fits": False, "stops_at": 0}],
+        "column": {
+            "fits": 1,
+            "breaks": 1,
+            "empty": 0,
+            "examples": [{"id": "1", "value": "x", "cut": True, "fits": False, "stops_at": 0}],
+            "condition": "x",
+        },
+    },
 }
 ERROR = {
     "error": {"code": "busy", "message": "x", "hint": "x", "position": 1, "start": 0, "end": 1}
@@ -91,6 +102,7 @@ CALLS: dict[str, Any] = {
     "remember": lambda c: c.remember("a", "b"),
     "forget": lambda c: c.forget(1, 1),
     "recall": lambda c: c.recall(),
+    "try_pattern": lambda c: c.try_pattern("a", ["b"], collection="c", field="d"),
 }
 WRITES = {"write", "upload_file", "backup", "remember", "forget"}
 

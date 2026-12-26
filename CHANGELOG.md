@@ -49,3 +49,4 @@
   `links` to other notes and a `Vector`. `write` and `dry_run` take the operations `remember`, `forget` and
   `create_memory`, and their results have `notes`. `NoteExistsError` tells that another note has the same topic. `info`
   tells in `memory` if the server can have one.
+- `try_pattern` explains a pattern, and tries it on texts and on the values of a field. It is a draft in LobsterDB.

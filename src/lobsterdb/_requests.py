@@ -24,6 +24,7 @@ from ._model import (
     Missing,
     NoFile,
     Param,
+    PatternResult,
     RecallResult,
     Result,
     SavedNote,
@@ -276,6 +277,30 @@ def recall(filters: dict[str, Any]) -> Request[RecallResult]:
         raise ConfigError(operation="recall", detail=_WRONG_VECTOR)
     body = _json_body("recall", given)
     return Request("recall", "POST", "/v1/recall", _decode.recalled, body)
+
+
+def try_pattern(
+    pattern: str, values: Sequence[str], collection: str | Missing, field: str | Missing
+) -> Request[PatternResult]:
+    problem = None
+    texts = [exact(one) for one in values] if isinstance(values, list | tuple) else None
+    if not isinstance(pattern, str):
+        problem = "the pattern must be a text"
+    elif texts is None or not all(isinstance(one, str) for one in texts):
+        problem = "values must be a list of texts"
+    column = {"collection": exact(collection), "field": exact(field)}
+    names = column.values()
+    has_field = any(one is not Missing.MISSING for one in names)
+    if has_field and not all(isinstance(one, str) and not _is_blank(one) for one in names):
+        # Without the field, the program would believe that its values fit.
+        problem = "give the names of the collection and of the field, or none of them"
+    if problem is not None or texts is None:
+        raise ConfigError(operation="try_pattern", detail=problem)
+    body = {"pattern": exact(pattern), "values": texts} | ({"column": column} if has_field else {})
+    decode = functools.partial(_decode.tried_pattern, count=len(texts), has_field=has_field)
+    return Request(
+        "try_pattern", "POST", "/v1/pattern", decode, _json_body("try_pattern", body)
+    )
 
 
 def history(

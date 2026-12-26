@@ -26,6 +26,7 @@ from ._model import (
     LobsterError,
     Missing,
     NoFile,
+    PatternResult,
     RecallResult,
     RecordChangedError,
     RequestTimeout,
@@ -543,6 +544,28 @@ class Client:
         """Deletes a note, but only with this version. So it never deletes a newer text."""
         return self._run(
             self._new_call(os.getpid(), _requests.forget(id, version, reason), timeout)
+        )
+
+    def try_pattern(
+        self,
+        pattern: str,
+        values: Sequence[str] = (),
+        *,
+        collection: str | Missing = Missing.MISSING,
+        field: str | Missing = Missing.MISSING,
+        timeout: float | None = None,
+    ) -> PatternResult:
+        """Explains a pattern, and tries it on texts and on the values of a field.
+
+        It changes nothing. The server decides what fits, as in a check with ``matches``. The
+        patterns of Python have other rules. Give ``collection`` and ``field`` together.
+        """
+        return self._run(
+            self._new_call(
+                os.getpid(),
+                _requests.try_pattern(pattern, values, collection, field),
+                timeout,
+            )
         )
 
     def backup(self, *, timeout: float | None = None) -> BackupResult:

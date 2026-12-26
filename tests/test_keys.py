@@ -625,6 +625,7 @@ class WithoutKeys(Base):
             "remember": lambda c: c.remember("a", "b"),
             "forget": lambda c: c.forget(1, 1),
             "recall": lambda c: c.recall(),
+            "try_pattern": lambda c: c.try_pattern("a"),
             "query": lambda c: c.query("b"),
             "edit": lambda c: c.edit("b", 1, ["n"], lambda _: {"n": 2}),
         }
