@@ -622,6 +622,9 @@ class WithoutKeys(Base):
             "dry_run": lambda c: c.dry_run(WRITE),
             "upload_file": lambda c: c.upload_file("a", 1, "f", name="a", content=b"a"),
             "backup": lambda c: c.backup(),
+            "remember": lambda c: c.remember("a", "b"),
+            "forget": lambda c: c.forget(1, 1),
+            "recall": lambda c: c.recall(),
             "query": lambda c: c.query("b"),
             "edit": lambda c: c.edit("b", 1, ["n"], lambda _: {"n": 2}),
         }

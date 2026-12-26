@@ -12,6 +12,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import lobsterdb
 import programs
 from support import MARKER, FalseServer, RealServer, answer, make_certificates
 
@@ -33,6 +34,8 @@ ROLES = {
     "replace_file.py": "write",
     "add_fields.py": "write",
     "rename_field.py": "write",
+    "memory.py": "write",
+    "memory_links.py": "write",
     "errors.py": "read",
     "connection.py": "read",
 }
@@ -169,6 +172,26 @@ class Examples(unittest.TestCase):
                     with self.assertRaisesRegex(RuntimeError, f"{problem}.*: ask a person"):
                         self.run_example("add_fields.py", server.url, MARKER)
                 self.assertEqual(len(server.requests), 2 if problem is None else 1)
+
+    def test_the_memory(self) -> None:
+        server = self.serve()
+        token = server.add_token("agent", "write")
+        with self.assertRaisesRegex(RuntimeError, "not_allowed"):
+            self.run_example("memory.py", server.url, token)
+        with lobsterdb.Client(server.url, server.token) as client:
+            client.write([{"op": "create_memory"}])
+            for name in ("memory.py", "memory_links.py"):
+                output = self.run_example(name, server.url, token)
+                self.assertEqual(output, answer_in(GUIDE, name))
+        with lobsterdb.Client(server.url, token) as client:
+            note = client.recall(topic="bakery").notes[0]
+            client.remember("bakery", "It is closed.", replaces=note.version)
+        with self.assertRaisesRegex(RuntimeError, "Another note is there"):
+            self.run_example("memory.py", server.url, token)
+        silent = FalseServer(lambda *_: None)
+        self.addCleanup(silent.close)
+        with self.assertRaisesRegex(RuntimeError, "read the topic with recall first"):
+            self.run_example("memory.py", silent.url, MARKER)
 
     def test_a_write_without_an_answer(self) -> None:
         server = self.serve()

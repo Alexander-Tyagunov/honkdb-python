@@ -32,6 +32,8 @@ class Retries(Attack):
                 lambda c: c.write(WRITE),
                 lambda c: c.upload_file("a", 1, "f", name="n", content=b"x"),
                 lambda c: c.backup(),
+                lambda c: c.remember("a", "b"),
+                lambda c: c.forget(1, 1),
             ):
                 extra = (lambda s: s.close()) if name == "cut" else None
                 server = self.false(data, extra=extra)

@@ -43,5 +43,9 @@
 - `SavedAnswerUnavailableError` is a new error. The write is saved, but the server cannot show its answer. It comes only
   with `write_keys`.
 - The results have the members of an answer that the client does not read in `other`.
-- After `write`, `edit`, `upload_file` or `backup`, an error with a code that the client does not know is an
-  `UnknownOutcomeError`, with the code in `reason`.
+- After `write`, `edit`, `upload_file`, `backup`, `remember` or `forget`, an error with a code that the client does not
+  know is an `UnknownOutcomeError`, with the code in `reason`.
+- `remember`, `recall` and `forget` are for the memory for agents, which is a draft in LobsterDB. A note can have
+  `links` to other notes and a `Vector`. `write` and `dry_run` take the operations `remember`, `forget` and
+  `create_memory`, and their results have `notes`. `NoteExistsError` tells that another note has the same topic. `info`
+  tells in `memory` if the server can have one.

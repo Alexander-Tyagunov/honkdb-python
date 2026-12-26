@@ -24,6 +24,7 @@ from ._model import (
     ConnectionFailed,
     Hidden,
     LobsterError,
+    NoteExistsError,
     ProtocolError,
     RecordChangedError,
     RequestError,
@@ -49,9 +50,9 @@ _NOT_SAVED = set(
     "invalid_request invalid_query invalid_input invalid_value unknown_name unauthorized forbidden "
     "not_allowed not_found record_not_found method_not_allowed request_timeout id_exists "
     "not_unique broken_link backup_running no_backup_dir cursor_expired key_reused record_changed "
-    "roles_can_use request_too_large wrong_host required check_failed query_too_large "
-    "query_timeout result_too_large write_too_large rate_limited busy disk_full same_name "
-    "owner_only name_retired too_many_renames".split()
+    "roles_can_use note_exists request_too_large wrong_host required check_failed "
+    "query_too_large query_timeout result_too_large write_too_large rate_limited busy disk_full "
+    "same_name owner_only name_retired too_many_renames".split()
 )
 # An earlier try with the same key saved the write. Without a key, it says nothing clear.
 SAVED = "saved_answer_unavailable"
@@ -89,6 +90,9 @@ def _refusal(request: Request[Any], answer: Answer) -> LobsterError:
             "nothing was saved. Roles of the database would see or write a new field, and a person "
             "decides that"
         )
+    elif (status, code) == (409, "note_exists"):
+        kind = NoteExistsError
+        detail = "nothing was saved. Read the note with recall before you replace it"
     elif status < 500:
         kind = RequestError
     elif status == 507:
@@ -103,6 +107,11 @@ def _refusal(request: Request[Any], answer: Answer) -> LobsterError:
     )
 
 
+def is_of_this_api(answer: Answer) -> bool:
+    """A code of another version of the API could have another meaning."""
+    return answer.headers.get(b"lobster-api-version") == b"1"
+
+
 def _says_not_saved(answer: Answer) -> bool:
     """Is it an error of LobsterDB that says that nothing was saved?
 
@@ -111,7 +120,7 @@ def _says_not_saved(answer: Answer) -> bool:
     anything.
     """
     code, _ = server_error(answer)
-    if code not in _NOT_SAVED or b"lobster-api-version" not in answer.headers:
+    if code not in _NOT_SAVED or not is_of_this_api(answer):
         return False
     is_refused = 400 <= answer.status < 500
     return is_refused or (answer.status, code) in ((503, "busy"), (507, "disk_full"))
@@ -265,6 +274,10 @@ class Call(Generic[T]):
             answer.check_time()
             yield
 
+    def has_key(self) -> bool:
+        """Did the server get a key with which it knows this write again?"""
+        return False
+
     def accept(self, answer: Answer) -> bool:
         """Reads the value of an answer that ``steps`` checked.
 
@@ -278,6 +291,9 @@ class Call(Generic[T]):
             # An answer with a repeated name raises here, also when the connection closes.
             code, _ = server_error(answer)
             return can_reuse and code is not None
+        if not self.has_key():
+            # The server repeats only the answer to a write with a key.
+            answer.headers.pop(b"lobster-replayed", None)
         self._value = self.request.decode(answer)
         return can_reuse
 

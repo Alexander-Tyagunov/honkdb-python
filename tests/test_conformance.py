@@ -26,7 +26,7 @@ CASES = programs.PACKAGE / "conformance"
 MEMBERS = set("name method path token json parts headers raw times answer".split())
 ANSWER_MEMBERS = set("status code json has lacks headers text same_as".split())
 # The client has no operation for these. A new address must be here or in ``action_of``.
-OTHER_PATHS = {"/v1/schema", "/v1/export", "/v1/load", "/v1/none", "/metrics"}
+OTHER_PATHS = {"/v1/schema", "/v1/export", "/v1/load", "/v1/none", "/metrics", "/v1/pattern"}
 # The cases of these files need requests that a client cannot send, such as a load.
 OTHER_FILES = {"export", "hidden_schema", "labels", "load", "repeat", "schema"}
 # Later cases need these changes, which have a key.
@@ -121,6 +121,14 @@ def action_of(case: dict[str, Any]) -> Action:
         only(body, "changes", "reason")
         more = {"reason": body["reason"]} if "reason" in body else {}
         return lambda client: of_write(client.write(body["changes"], **more))
+    if path == "/v1/recall":
+        names = "text vector topic about space pinned from_others limit max_bytes".split()
+        if None in only(body, *names).values():
+            raise Left("a null that the client never sends")
+        more = dict(body)
+        if "vector" in more:
+            more["vector"] = lobsterdb.Vector(**more["vector"])
+        return lambda client: of_recall(client.recall(**more))
     if path == "/v1/history":
         more = dict(only(body, "collection", "id", "change", "before", "limit"))
         if "id" in more:
@@ -177,6 +185,8 @@ def of_info(info: lobsterdb.ServerInfo) -> dict[str, Any]:
         del body["schema_changes"]
     if "key_seconds" in body:
         body["idempotency"] = {"seconds": body.pop("key_seconds")}
+    if not body["memory"]:
+        del body["memory"]
     return body
 
 
@@ -189,6 +199,9 @@ def of_added(result: Any) -> dict[str, Any]:
     for name in ("schema_kept", "note", *ONLY_DRY_RUN):
         if getattr(result, name, None):
             found[name] = getattr(result, name)
+    if result.notes:
+        notes = [with_others(note) | {"id": text_of(note.id, "int")} for note in result.notes]
+        found["notes"] = notes
     return found
 
 
@@ -247,6 +260,17 @@ def of_dry_run(result: lobsterdb.DryRunResult) -> dict[str, Any]:
     body = {"types": result.types, "records": records, "more": result.more}
     body |= of_added(result) | dict(result.other)
     return body | {"committed": False, "dry_run": True, "triggers": result.triggers}
+
+
+def of_recall(result: lobsterdb.RecallResult) -> dict[str, Any]:
+    notes = []
+    for note in result.notes:
+        body = with_others(note) | {"id": text_of(note.id, "int")}
+        links = [text_of(id, "int") for id in body.pop("links")]
+        body |= {"links": links} if links else {}
+        notes.append({n: v for n, v in body.items() if n != "pinned" or v})
+    body = {"notes": notes, "more": result.more, "from_others": result.from_others}
+    return body | dict(result.other)
 
 
 def of_history(page: lobsterdb.HistoryPage) -> dict[str, Any]:
@@ -314,6 +338,8 @@ def kind_of(error: lobsterdb.LobsterError) -> type[lobsterdb.LobsterError]:
         return lobsterdb.RecordChangedError
     if error.code == "roles_can_use":
         return lobsterdb.RolesCanUseError
+    if error.code == "note_exists":
+        return lobsterdb.NoteExistsError
     if status in (401, 403):
         return lobsterdb.AuthError
     if status in (429, 503):

@@ -24,8 +24,11 @@ from ._model import (
     Missing,
     NoFile,
     Param,
+    RecallResult,
     Result,
+    SavedNote,
     ServerInfo,
+    Vector,
     WriteResult,
 )
 
@@ -211,6 +214,68 @@ def dry_run(changes: Sequence[Mapping[str, Any]]) -> Request[DryRunResult]:
         # It saves nothing, but it goes to the address for writes. Only a read is sent again.
         can_retry=False,
     )
+
+
+def remember(
+    topic: str, text: str, more: dict[str, Any], reason: str | None
+) -> Request[SavedNote]:
+    given = _given("remember", more)
+    problem = _problem_of_note(given)
+    if problem is not None:
+        raise ConfigError(operation="remember", detail=problem)
+    change = {"op": "remember", "topic": topic, "text": text} | given
+    # It never has a key, because a repeated answer has no notes.
+    return Request(
+        "remember",
+        "POST",
+        "/v1/write",
+        _decode.remembered,
+        write([change], reason, "remember").body,
+        changes_data=True,
+        can_retry=False,
+    )
+
+
+def _given(operation: str, options: dict[str, Any]) -> dict[str, Any]:
+    """Returns a copy of the options that the caller gave."""
+    given = {name: value for name, value in options.items() if value is not Missing.MISSING}
+    vector = given.get("vector")
+    if isinstance(vector, Vector):
+        given["vector"] = {"model": vector.model, "values": vector.values}
+    elif vector is not None:
+        raise ConfigError(operation=operation, detail="vector must be a Vector")
+    return _copy(operation, given)
+
+
+def forget(id: int, version: int, reason: str | None) -> Request[None]:
+    if not _is_version(version):
+        raise ConfigError(operation="forget", detail=_WRONG_VERSION)
+    place = {"id": whole(id, "id"), "version": version}
+    return Request(
+        "forget",
+        "POST",
+        "/v1/write",
+        _decode.forgotten,
+        write([{"op": "forget", **place}], reason, "forget").body,
+        changes_data=True,
+        can_retry=False,
+        takes_key=True,
+    )
+
+
+def recall(filters: dict[str, Any]) -> Request[RecallResult]:
+    given = _given("recall", filters)
+    for name, value in given.items():
+        if value is None or _is_blank(value):
+            # Without the filter, the program would get other notes than it wanted.
+            raise ConfigError(
+                operation="recall",
+                detail=f"{name} must not be None or blank. To search without it, leave it out",
+            )
+    if "vector" in given and not _is_vector(given["vector"]):
+        raise ConfigError(operation="recall", detail=_WRONG_VECTOR)
+    body = _json_body("recall", given)
+    return Request("recall", "POST", "/v1/recall", _decode.recalled, body)
 
 
 def history(
@@ -440,9 +505,64 @@ def _has_wrong_expected(change: object) -> bool:
     return not isinstance(expected, dict) or not expected
 
 
-def _problem_of_fields(change: object) -> str | None:
-    """Looks at ``add_fields``. A program that lost a value must not get records without one."""
-    if not isinstance(change, dict) or change.get("op") != "add_fields":
+_WRONG_VERSION = (
+    "version must be the number that recall gave. Read the note again with recall"
+)
+_WRONG_REPLACES = "replaces must be the version that recall gave. Read the note again with recall"
+_WRONG_LINKS = "links must be a list with the ids of notes"
+_WRONG_VECTOR = "vector must have the name of a model, and a list with at least one finite number"
+
+
+# Without one of these, the note is another one: for more readers, or for a longer time.
+_OPTIONS_OF_NOTE = ("also", "about", "space", "source", "pinned", "until", "links", "vector")
+
+
+def _is_blank(value: object) -> bool:
+    """The server reads a blank text as left out. ``strip`` removes all that the server does."""
+    return isinstance(value, str) and not str.strip(value)
+
+
+def _problem_of_note(note: dict[str, Any]) -> str | None:
+    for name in _OPTIONS_OF_NOTE:
+        if name in note and (note[name] is None or _is_blank(note[name])):
+            return f"{name} must not be None or blank. For a note without it, leave it out"
+    links = note.get("links", [])
+    if not isinstance(links, list) or not all(map(_is_id_of_note, links)):
+        return _WRONG_LINKS
+    if "vector" in note and not _is_vector(note["vector"]):
+        return _WRONG_VECTOR
+    return None if _is_version(note.get("replaces", 1)) else _WRONG_REPLACES
+
+
+def _is_id_of_note(value: object) -> bool:
+    return _is_id(value) and value not in (0, "0")
+
+
+def _is_vector(value: object) -> bool:
+    """Looks at the form of a vector in JSON. The server knows how many numbers it can have."""
+    if not isinstance(value, dict) or value.keys() != {"model", "values"}:
+        return False
+    model, values = value["model"], value["values"]
+    if not isinstance(model, str) or _is_blank(model) or not isinstance(values, list):
+        return False
+    return bool(values) and all(
+        type(one) is int or (type(one) is float and math.isfinite(one)) for one in values
+    )
+
+
+def _is_version(value: object) -> bool:
+    return type(value) is int and 1 <= value <= MAX_ID
+
+
+def _problem_of(change: object) -> str | None:
+    """Looks for a value that the program lost, where the server would do more without it."""
+    if not isinstance(change, dict):
+        return None
+    if change.get("op") == "forget" and not _is_version(change.get("version")):
+        return _WRONG_VERSION
+    if change.get("op") == "remember":
+        return _problem_of_note(change)
+    if change.get("op") != "add_fields":
         return None
     if change.get("fields") == []:
         return "fields must have at least one field"
@@ -465,10 +585,10 @@ def _problem_of_names(change: object) -> str | None:
     return "reuse_names must be a list with at least one name. To use no name again, leave it out"
 
 
-def _operations(body: dict[str, Any]) -> frozenset[str]:
+def _operations(body: dict[str, Any]) -> tuple[str, ...]:
     """The names of the operations. They tell which members the answer must have."""
     names = [one.get("op") for one in body["changes"] if isinstance(one, dict)]
-    return frozenset(name for name in names if isinstance(name, str))
+    return tuple(name for name in names if isinstance(name, str))
 
 
 def _changes(
@@ -484,7 +604,7 @@ def _changes(
                 detail=f"expected in change {position} must be a dictionary with at least one "
                 "field. For a write that compares nothing, leave expected out",
             )
-        problem = _problem_of_fields(change) or _problem_of_names(change)
+        problem = _problem_of(change) or _problem_of_names(change)
         if problem is not None:
             raise ConfigError(operation=operation, detail=f"in change {position}, {problem}")
     if any(_has_wrong_id(change) for change in copy):

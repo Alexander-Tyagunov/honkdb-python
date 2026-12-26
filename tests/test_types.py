@@ -52,6 +52,30 @@ BODIES: dict[str, Any] = {
     },
     "upload_file": {"committed": True, "change": 1},
     "backup": {"file": "x", "records": 1},
+    "remember": {
+        "committed": True,
+        "inserted_ids": [],
+        "notes": [{"id": "1", "version": 1, "changed": True}],
+    },
+    "forget": {"committed": True, "inserted_ids": []},
+    "recall": {
+        "notes": [
+            {
+                "id": "1",
+                "topic": "a",
+                "text": "b",
+                "by": "c",
+                "role": "read",
+                "version": 1,
+                "created": "x",
+                "updated": "x",
+                "about": "x",
+                "pinned": True,
+            }
+        ],
+        "more": 0,
+        "from_others": 0,
+    },
 }
 ERROR = {
     "error": {"code": "busy", "message": "x", "hint": "x", "position": 1, "start": 0, "end": 1}
@@ -64,8 +88,11 @@ CALLS: dict[str, Any] = {
     "history of a record": lambda c: c.history(collection="orders", id=1),
     "upload_file": lambda c: c.upload_file("orders", 1, "f", name="x", content=b"x"),
     "backup": lambda c: c.backup(),
+    "remember": lambda c: c.remember("a", "b"),
+    "forget": lambda c: c.forget(1, 1),
+    "recall": lambda c: c.recall(),
 }
-WRITES = {"write", "upload_file", "backup"}
+WRITES = {"write", "upload_file", "backup", "remember", "forget"}
 
 
 def changed(value: Any) -> Iterator[Any]:

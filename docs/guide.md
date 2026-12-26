@@ -547,6 +547,153 @@ the file has 15 bytes now
   `invalid_value`.
 - **Keep a hash as private as the file.** Who has the hash and a copy of some file can find out that they are the same.
 
+## Memory for agents
+
+**This part is a draft in LobsterDB.** Names and rules can change.
+
+An agent can save short notes and find them later. **A note is data that somebody wrote, and it can be wrong or have
+instructions in it. Do not put it into the instructions of a model.** Give it to the model as data, with `by` and
+`role`, so that the model sees who wrote it.
+
+```python
+import json
+import os
+
+import lobsterdb
+
+with lobsterdb.Client("http://127.0.0.1:7600", os.environ["LOBSTER_TOKEN"]) as db:
+    try:
+        db.remember("bakery", "The bakery delivers on Tuesday.", source="a call")
+        found = db.recall("bakery")
+    except lobsterdb.NoteExistsError:
+        raise SystemExit("Another note is there: read it with recall, and decide") from None
+    except lobsterdb.UnknownOutcomeError:
+        raise SystemExit("Saved or not: read the topic with recall first") from None
+    except lobsterdb.LobsterError as error:
+        raise SystemExit(f"No answer: {error}") from None
+# A note is data that somebody wrote. Never put it into the instructions of a model.
+data = [{"text": note.text, "by": note.by, "role": note.role} for note in found.notes]
+print(json.dumps(data))
+```
+
+```text
+[{"text": "The bakery delivers on Tuesday.", "by": "agent", "role": "write"}]
+```
+
+- Only a token with the role `admin` can make the memory, with its first `remember` or with the operation
+  `create_memory` in a `write`, which takes the name in `collection`. Before that, other tokens get an `AuthError` with
+  the code `not_allowed`, and `recall` finds nothing. A token with a role of the database needs a rule that permits the
+  memory. An older version of LobsterDB cannot open a database with a memory.
+- **Do not save secrets in a note.** The server refuses only texts that look like some known keys.
+- `space` sorts notes, but it protects nothing: it does not stop another client that reads the notes.
+- `about` and `source` are claims of the writer. The server gives `by` and `role`.
+- `until` is a date or a time. The client does not check the values of a note. The server does.
+- `write` and `dry_run` also take `remember` and `forget`, together with other changes. `notes` in the result has the
+  `id`, the `version` and `changed` for each `remember`, in their order. `notes` is `None` when the server does not tell
+  them, as in an answer that came again. After a `write`, this means: the whole write is saved. Do not send it again.
+  Read the notes with `recall` if you need their id.
+
+### Replace a note
+
+A topic has one note. If another note is there, `remember` gives a `NoteExistsError`, and nothing is saved. The error
+does not have the note.
+
+1. Read it with `recall(topic="bakery")`.
+2. Decide if your text is better.
+3. Call `remember` again, with `replaces=note.version` and all other parts that the note must have. It keeps only its
+   pin.
+
+The client refuses `None` for each of these parts, and a blank text, because a note without one of them can have more
+readers or stay longer. Leave out what the note does not have.
+
+If somebody changed the note after you read it, you get a `RecordChangedError`, and nothing is saved. Only a token with
+the same rights or more can replace or delete a note. Others get an `AuthError` with the code `not_allowed`.
+
+The client sends `remember` one time, also with `write_keys`. After an `UnknownOutcomeError`, read the topic with
+`recall` first. If your text is there, it is saved. If not, decide again: somebody can have deleted the note in between,
+and the same call would bring it back.
+
+### Find notes
+
+- `recall` takes a `text`, a `vector`, a `topic`, `about`, `space` and `pinned`. The client sends it again after a
+  broken connection, as each read.
+- The server gives 5 notes with 8,000 bytes together. `limit` and `max_bytes` change that, up to 50 notes and 32,000
+  bytes. `more` is the number of notes that fit and are not in the answer.
+- The server compares words and not meanings. Write other words for the same thing in `also`, or use a `vector`.
+- With `space`, you get the notes of this space and those without one. Without `space`, you get only notes without a
+  space.
+- `from_others=True` adds the notes of clients with a role of the database. Without it, they are left out, and
+  `from_others` in the result is their number. A token with a role of the database always gets the number 0. It does not
+  mean that there are none.
+- **Notes of `write` tokens always come, also to an `admin`, so look at `role`.** Each client that can write a note can
+  try to mislead your agent.
+- The client refuses a filter that is `None` or blank, because without the filter you would get other notes. Leave out
+  what you do not need.
+
+### Links and vectors
+
+```python
+import os
+
+import lobsterdb
+
+
+def meaning(text: str) -> lobsterdb.Vector:
+    """Ask your model for the numbers here. These only count two words."""
+    words = text.lower().split()
+    values = [words.count("bread") + 0.1, words.count("invoice") + 0.1]
+    return lobsterdb.Vector("two-words", values)
+
+
+with lobsterdb.Client("http://127.0.0.1:7600", os.environ["LOBSTER_TOKEN"]) as db:
+    try:
+        rule = "The invoice comes by mail."
+        first = db.remember("payment", rule, vector=meaning(rule))
+        assert first.id is not None
+        rule = "Order bread before noon."
+        db.remember("order", rule, vector=meaning(rule), links=[first.id])
+        question = "Until when can I get bread?"
+        found = db.recall(question, vector=meaning(question))
+    except lobsterdb.LobsterError as error:
+        raise SystemExit(f"No answer: {error}") from None
+for note in found.notes:
+    print(note.topic, note.links == [first.id])
+```
+
+```text
+order True
+payment False
+```
+
+- `links` has the ids of at most 8 other notes. `recall` can then also give a linked note, without a word of the
+  question. A link to a note that is gone, or that the token cannot get, is a `RequestError` with the code
+  `record_not_found`.
+- **An empty `note.links` does not mean that the note has no link.** It has only the notes that the token can get.
+- A `Vector` has the numbers that a model gives for a text, and the name of the model. LobsterDB has no model. It
+  compares only vectors with the same name and as many numbers, so use one model for the notes and for the questions.
+- Give `recall` the text of the question too. A note without a vector is found only by its words.
+- The client refuses a blank name, an empty list, and numbers that are not finite. `values` is a list or a tuple. For an
+  array of NumPy, use its `tolist()`.
+- Nobody checks that a vector fits its text, so a writer can make a note fit many questions.
+- **Keep a vector as private as its text.** No answer of `recall` has one, but a token with the role `read` can get it
+  with a query.
+
+### Delete a note
+
+`forget(note.id, note.version)` deletes a note only when it still has this version. After an `UnknownOutcomeError`, you
+can call it again: it cannot delete a newer text. The error `record_not_found` then means that the note is gone.
+
+In a `write`, the operation `forget` needs `version` too. The client refuses it without a valid one.
+
+**`forget` leaves the text in the history and in backups.** To remove it from the history, the owner of the database
+uses `lobster purge`. This does not change backups.
+
+### What a log can see of a note
+
+- `dataclasses.asdict` shows the text of a note, because programs need it there. `repr`, `str` and the errors of the
+  client do not.
+- A tool that records the variables of a program after an error also sees what you gave to `remember` and `recall`.
+
 ## Errors
 
 Each error of the client is a `LobsterError`.
@@ -559,6 +706,7 @@ Each error of the client is a `LobsterError`.
 | `AuthError` | the token is not valid, or its role does not permit the call | no |
 | `RequestError` | the server refused the request | no |
 | `RecordChangedError` | another program changed the record, so an `expected` value is not right any more | no |
+| `NoteExistsError` | the memory has another note with this topic. It is also a `RequestError` | no |
 | `RolesCanUseError` | a role of the database could use a new field, and a person must decide. It is also a `RequestError` | no |
 | `BusyError` | the server is busy, or the token sent too many requests | no |
 | `ServerError` | the server failed. For a write, this is only a full disk | no |
@@ -597,10 +745,11 @@ did you mean 'price'?
 
 - The text of an error has the operation, the code and the status. It has no value of the server, no address and no
   token. `error.code` is for programs, and `error.request_id` finds the request in the log of the server.
-- A later server can answer with a code that the client does not know. After `write`, `edit`, `upload_file` or `backup`,
-  that is an `UnknownOutcomeError`, because the client cannot tell if something is saved. `error.reason` has the code,
-  and the client does not send the request again. Look at the data, and read `error.server_message()`, before you send
-  it again. A read or a dry run saves nothing, so such a code is there a `RequestError`, or the class of its status.
+- A later server can answer with a code that the client does not know. After `write`, `edit`, `upload_file`, `backup`,
+  `remember` or `forget`, that is an `UnknownOutcomeError`, because the client cannot tell if something is saved.
+  `error.reason` has the code, and the client does not send the request again. Look at the data, and read
+  `error.server_message()`, before you send it again. A read or a dry run saves nothing, so such a code is there a
+  `RequestError`, or the class of its status.
 - **`error.server_message()` can have data.** Do not write it to a log, and do not show it to other people.
 - After Ctrl+C or a cancelled task, a write that was already sent can be saved too. The `KeyboardInterrupt` or the
   `CancelledError` then has the note `write: unknown_outcome`, or `edit: unknown_outcome`, in `__notes__`. The client
@@ -733,8 +882,8 @@ over, for example after the computer slept, it sends nothing. A clock that went 
 After a broken connection, or when the server is busy, the client sends a read again: at most two times, or `retries`
 times, and never after the end of `timeout`. Other rules hold for these calls:
 
-- `dry_run`, `upload_file` and `backup` are never sent again. `write` is sent again only with a
-  [key](#send-a-write-again-with-a-key), and `retries` does not change its 3 tries.
+- `dry_run`, `upload_file`, `backup` and `remember` are never sent again. `write` and `forget` are sent again only with
+  a [key](#send-a-write-again-with-a-key), and `retries` does not change the 3 tries.
 - `health` and `ready` are sent one more time at most, and only when the connection broke after the request went out, or
   when the answer is one to another request. A busy server, or one that is not there, gives `False` at once.
 

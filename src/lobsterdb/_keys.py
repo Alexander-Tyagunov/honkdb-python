@@ -8,7 +8,7 @@ from collections.abc import Callable
 from typing import TypeVar
 
 from . import _clock, _requests
-from ._call import SAVED, Call, Wait, is_foreign
+from ._call import SAVED, Call, Wait, is_foreign, is_of_this_api
 from ._decode import request_id, server_error
 from ._http import Answer
 from ._model import (
@@ -139,6 +139,9 @@ class KeyedWrite(Call[T]):
         is_old = _clock.passed(self._first) >= self._seconds / 2
         return is_old or here.wall < self._first.wall or super().is_late()
 
+    def has_key(self) -> bool:
+        return self._key is not None
+
     def finish(self, answer: Answer) -> T | Wait:
         saved = self._saved(answer)
         if saved is not None:
@@ -153,7 +156,7 @@ class KeyedWrite(Call[T]):
         if self._key is None or answer.status != 409:
             return None
         code, message = server_error(answer)
-        if code != SAVED or b"lobster-api-version" not in answer.headers:
+        if code != SAVED or not is_of_this_api(answer):
             return None
         return SavedAnswerUnavailableError(
             operation=self.request.operation,

@@ -242,6 +242,7 @@ class Unknown(Attack):
         calls = {
             "write": lambda c: c.write([NOTE]),
             "upload": lambda c: c.upload_file("a", 1, "f", name="n", content=b""),
+            "backup": lambda c: c.backup(),
             "edit": lambda c: c.edit("things", 1, ["n"], lambda _: runs.append(1) or {"n": 6}),
         }
         errors = [(status, "new_code") for status in (400, 401, 403, 408, 409, 413, 422, 429)]

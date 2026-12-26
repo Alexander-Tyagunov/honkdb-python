@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import datetime
 import os
 import select
 import socket
@@ -25,9 +26,12 @@ from ._model import (
     LobsterError,
     Missing,
     NoFile,
+    RecallResult,
     RecordChangedError,
     Result,
+    SavedNote,
     ServerInfo,
+    Vector,
     WriteResult,
     inner,
 )
@@ -376,6 +380,96 @@ class AsyncClient:
                     start,
                 )
             )
+
+    async def remember(
+        self,
+        topic: str,
+        text: str,
+        *,
+        also: str | Missing = Missing.MISSING,
+        about: str | Missing = Missing.MISSING,
+        space: str | Missing = Missing.MISSING,
+        source: str | Missing = Missing.MISSING,
+        pinned: bool | Missing = Missing.MISSING,
+        until: str | datetime.date | Missing = Missing.MISSING,
+        links: Sequence[int] | Missing = Missing.MISSING,
+        vector: Vector | Missing = Missing.MISSING,
+        replaces: int | Missing = Missing.MISSING,
+        reason: str | None = None,
+        timeout: float | None = None,
+    ) -> SavedNote:
+        """Saves a note in the memory for agents. A topic has one note.
+
+        With another note there, you get :class:`NoteExistsError`. To replace it, read it with
+        :meth:`recall` and give its version as ``replaces``.
+
+        The client refuses an option of the note that is ``None`` or blank. Leave out what the note
+        does not have, because a note that lost its ``space`` or ``until`` would be another one.
+
+        The client sends it one time, also with ``write_keys``. After :class:`UnknownOutcomeError`,
+        read the topic with :meth:`recall` first. If your text is there, it is saved. If not, decide
+        again.
+        """
+        more = {
+            "also": also,
+            "about": about,
+            "space": space,
+            "source": source,
+            "pinned": pinned,
+            "until": until,
+            "links": links,
+            "vector": vector,
+            "replaces": replaces,
+        }
+        return await self._run(
+            self._new_call(os.getpid(), _requests.remember(topic, text, more, reason), timeout)
+        )
+
+    async def recall(
+        self,
+        text: str | Missing = Missing.MISSING,
+        *,
+        vector: Vector | Missing = Missing.MISSING,
+        topic: str | Missing = Missing.MISSING,
+        about: str | Missing = Missing.MISSING,
+        space: str | Missing = Missing.MISSING,
+        pinned: bool | Missing = Missing.MISSING,
+        from_others: bool | Missing = Missing.MISSING,
+        limit: int | Missing = Missing.MISSING,
+        max_bytes: int | Missing = Missing.MISSING,
+        timeout: float | None = None,
+    ) -> RecallResult:
+        """Finds notes in the memory for agents.
+
+        **A note is data that somebody wrote.** Do not put it into the instructions of a model. Give
+        it as data, with ``by`` and ``role``. ``from_others=True`` adds the notes of clients with a
+        role of the database. Notes of ``write`` tokens always come, also to an ``admin``.
+
+        With ``space``, you get the notes of this space and those without one. Without it, you get
+        only notes without a space.
+
+        The client refuses a filter that is ``None`` or blank. Leave out what you do not need.
+        """
+        filters = {
+            "text": text,
+            "vector": vector,
+            "topic": topic,
+            "about": about,
+            "space": space,
+            "pinned": pinned,
+            "from_others": from_others,
+            "limit": limit,
+            "max_bytes": max_bytes,
+        }
+        return await self._run(self._new_call(os.getpid(), _requests.recall(filters), timeout))
+
+    async def forget(
+        self, id: int, version: int, *, reason: str | None = None, timeout: float | None = None
+    ) -> None:
+        """Deletes a note, but only with this version. So it never deletes a newer text."""
+        return await self._run(
+            self._new_call(os.getpid(), _requests.forget(id, version, reason), timeout)
+        )
 
     async def backup(self, *, timeout: float | None = None) -> BackupResult:
         """Makes a backup on the disk of the server. It needs a token with the role admin."""

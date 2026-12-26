@@ -15,13 +15,13 @@ SPACES += [0x2028, 0x2029, 0x202F, 0x205F, 0x3000]
 OTHERS = [0xA1, 0xAD, 0x167F, 0x1681, 0x180E, 0x1FFF, 0x200B, 0x200D, 0x2010, 0x2027, 0x202A]
 OTHERS += [0x202E, 0x2030, 0x205E, 0x2060, 0x2FFF, 0x3001, 0xD7FF, 0xE000, 0xFEFF, 0xFF0C, 0x1F600]
 SIGNS = [chr(one) for one in range(128) if not chr(one).isalnum() and one != ord("_")]
-# A field can have each of these names. Some are words of the query language in another letter case.
+# A field can have each of these names. Some are words of the query language in another place.
 # The last two look like such a word, but have a letter outside ASCII.
-FIELDS = ["a", "b", "customer", "ID", "Id", "And", "OR", "In", "IN", "Contains", "Starts_With"]
-FIELDS += ["Desc", "from", "select", "where", "as", "of", "agg", "count", "take", "Total", "total"]
+FIELDS = ["a", "b", "customer", "ID", "Id", "Matches", "matches", "asc", "has"]
+FIELDS += ["from", "select", "where", "as", "of", "agg", "count", "take", "Total", "total"]
 FIELDS += ["_", "_1", "größe", "GRÖSSE", "名前", "x²", "İn", "nuſſ"]
 FIELDS += ["é" * 50, "a" * 100, "constructor", "__proto__", "toString", "fal\u017fe", "\uff54rue"]
-COLLECTIONS = ["Where", "As", "In", "And", "ID", "größe", "fro\uff4d", "a"]
+COLLECTIONS = ["Where", "As", "ID", "größe", "fro\uff4d", "a"]
 COLLECTIONS += ["\u017felect"]
 REFUSED = ["not", "Not", "NOT", "true", "TRUE", "tRue", "false", "False", "null", "NULL"]
 

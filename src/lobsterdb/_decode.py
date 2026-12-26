@@ -18,9 +18,12 @@ from ._model import (
     Download,
     DryRunResult,
     HistoryPage,
+    Note,
     ProtocolError,
+    RecallResult,
     Renamed,
     Result,
+    SavedNote,
     SecondLink,
     ServerInfo,
     ServerMessage,
@@ -43,10 +46,13 @@ _HASH = re.compile(r"[0-9a-f]{64}")
 _CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 _STATES = ("before", "after", "record")
 # The members that a write and a dry run have.
-_BOTH = ("types", "triggers", "added_fields", "second_links", "renamed", "schema_kept")
+_BOTH = ("types", "triggers", "added_fields", "second_links", "renamed", "schema_kept", "notes")
 _ONLY_WRITE = ("defaults", "defaults_complete", "note")
 _RENAMES = {"rename_field", "rename_collection"}
 _ONLY_DRY_RUN = ("roles_changed", "outside", "older_versions", "reuse_risk")
+# The members that each note has, and those that some have.
+_NOTE = ("topic", "text", "by", "role", "created", "updated")
+_MORE = ("also", "about", "space", "source", "until")
 # The most that LobsterDB sends: a JSON value can have 127 levels, and 4 more are around it.
 MAX_DEPTH = 131
 # The check of an answer has steps of this size. Between them, the call looks at its time limit.
@@ -525,7 +531,41 @@ def _text(body: dict[str, Any], name: str) -> str | None:
     return _get(body, name, str) if name in body else None
 
 
-def write(answer: Answer, sent: frozenset[str] = frozenset()) -> WriteResult:
+def _note_id(source: dict[str, Any]) -> int:
+    try:
+        return _to_id(source.get("id"))
+    except ValueError:
+        pass
+    raise _wrong(detail="the answer has no valid 'id' of a note")
+
+
+def _note_version(source: dict[str, Any]) -> int:
+    if (version := _get(source, "version", int)) < 1:
+        raise _wrong(detail="the answer has no valid 'version'")
+    return version
+
+
+def _saved_notes(body: dict[str, Any], count: int, is_tried: bool) -> list[SavedNote] | None:
+    """Reads the notes, one for each ``remember``. Without them, a write can still be saved."""
+    if "notes" not in body:
+        return None if count else []
+    sources = _list_of(body, "notes", dict)
+    if len(sources) != count:
+        # The program could take the id of another note.
+        raise _wrong(detail="the answer has not one note for each 'remember'")
+    return [
+        SavedNote(
+            # Only a dry run has a note without an id: a new one.
+            id=None if is_tried and source.get("id", "") is None else _note_id(source),
+            version=_note_version(source),
+            changed=_get(source, "changed", bool),
+            other=_others(source, "id", "version", "changed"),
+        )
+        for source in sources
+    ]
+
+
+def write(answer: Answer, sent: tuple[str, ...] = ()) -> WriteResult:
     body = _object(answer, _is_json_in_record)
     if body.get("committed") is not True:
         raise _wrong(detail="the answer does not say that the data is saved")
@@ -549,11 +589,12 @@ def write(answer: Answer, sent: frozenset[str] = frozenset()) -> WriteResult:
         if "schema_kept" in body or not is_replayed
         else None,
         note=_text(body, "note"),
+        notes=_saved_notes(body, sent.count("remember"), False),
         other=_others(body, "committed", "inserted_ids", "change", *_BOTH, *_ONLY_WRITE),
     )
 
 
-def dry_run(answer: Answer, sent: frozenset[str] = frozenset()) -> DryRunResult:
+def dry_run(answer: Answer, sent: tuple[str, ...] = ()) -> DryRunResult:
     body = _object(answer, _is_json_in_record)
     if body.get("dry_run") is not True or body.get("committed") is not False:
         raise _wrong(detail="the answer is not the one of a dry run")
@@ -573,7 +614,55 @@ def dry_run(answer: Answer, sent: frozenset[str] = frozenset()) -> DryRunResult:
         outside=_text(body, "outside"),
         older_versions=_text(body, "older_versions"),
         reuse_risk=_text(body, "reuse_risk"),
+        notes=_saved_notes(body, sent.count("remember"), True),
         other=_others(body, "committed", "dry_run", "records", "more", *_BOTH, *_ONLY_DRY_RUN),
+    )
+
+
+def remembered(answer: Answer) -> SavedNote:
+    notes = write(answer, ("remember",)).notes
+    if notes is None:
+        raise _wrong(detail="the answer does not tell the saved note")
+    return notes[0]
+
+
+def forgotten(answer: Answer) -> None:
+    write(answer)
+
+
+def recalled(answer: Answer) -> RecallResult:
+    body = _object(answer)
+    notes = []
+    for at, source in enumerate(_list_of(body, "notes", dict)):
+        if at % 1000 == 999:
+            answer.check_time()
+        notes.append(_note(source))
+    return RecallResult(
+        notes=notes,
+        more=_get(body, "more", int),
+        from_others=_get(body, "from_others", int),
+        other=_others(body, "notes", "more", "from_others"),
+    )
+
+
+def _note_links(source: dict[str, Any]) -> list[int]:
+    try:
+        return [_to_id(id) for id in _get(source, "links", list, [])]
+    except ValueError:
+        pass
+    raise _wrong(detail="the answer has no valid 'links' of a note")
+
+
+def _note(source: dict[str, Any]) -> Note:
+    texts = {name: _get(source, name, str) for name in _NOTE}
+    texts |= {name: _get(source, name, str) for name in _MORE if name in source}
+    return Note(
+        id=_note_id(source),
+        version=_note_version(source),
+        pinned=_get(source, "pinned", bool, False),
+        links=_note_links(source),
+        other=_others(source, "id", "version", "pinned", "links", *_NOTE, *_MORE),
+        **texts,
     )
 
 
@@ -662,7 +751,8 @@ def info(answer: Answer) -> ServerInfo:
         version=_get(body, "version", str),
         schema_changes=_list_of(body, "schema_changes", str, []),
         key_seconds=_key_seconds(body),
-        other=_others(body, "version", "schema_changes", "idempotency"),
+        memory=_get(body, "memory", bool, False),
+        other=_others(body, "version", "schema_changes", "idempotency", "memory"),
     )
 
 

@@ -6,6 +6,7 @@ import copy
 import itertools
 import pickle
 import re
+from collections.abc import Callable
 from typing import Any
 
 import lobsterdb
@@ -21,6 +22,11 @@ INFO = answer({"version": "9", "idempotency": {"seconds": 3600}})
 GONE = "saved_answer_unavailable"
 NO_ANSWER = lobsterdb.SavedAnswerUnavailableError
 TEXTS = ("outside", "older_versions", "reuse_risk")
+
+
+def repeating(data: bytes) -> Callable[[bytes, int], bytes]:
+    """A server that knows keys, and gives this answer to each write."""
+    return lambda request, _: INFO if request.startswith(b"GET ") else data
 
 
 class Names(Attack):
@@ -45,8 +51,8 @@ class Names(Attack):
             (SAVED, "write", "X-A: 1", INSERT[0], []),
             (TRIED, "dry_run", "X-A: 1", INSERT[0], []),
         ):
-            server = self.false(answer(body, 200, header))
-            with kind(server.url, MARKER) as client:
+            server = self.false(repeating(answer(body, 200, header)))
+            with kind(server.url, MARKER, write_keys=True) as client:
                 got = getattr(client, call)([{"op": "keep_history"}, change])
             self.assertEqual(got.renamed, wanted)
             self.assertIs(got.schema_kept, None if header is replayed else False)
@@ -79,7 +85,8 @@ class Names(Attack):
         with kind(self.false(answer(saved)).url, MARKER) as client:
             done = client.write([{"op": "undo", "change": 1}])
         self.assertEqual((done.note, done.schema_kept), (MARKER, True))
-        with kind(self.false(answer(saved, 200, "Lobster-Replayed: yes")).url, MARKER) as client:
+        server = self.false(repeating(answer(saved, 200, "Lobster-Replayed: yes")))
+        with kind(server.url, MARKER, write_keys=True) as client:
             self.assertEqual(client.write([RENAME]).note, MARKER)
         for one in (got, done):
             self.assertEqual(one.other, {})
