@@ -13,7 +13,7 @@ from decimal import Decimal
 from typing import Any, Generic, TypeVar, cast
 from urllib.parse import quote
 
-from . import _decode
+from . import _decode, _export
 from ._http import Answer
 from ._model import (
     BackupResult,
@@ -21,11 +21,19 @@ from ._model import (
     Download,
     DryRunResult,
     HistoryPage,
+    LoadDryRun,
+    LoadResult,
     Missing,
     NoFile,
     Param,
+    PatternResult,
+    RecallResult,
+    Ref,
     Result,
+    SavedNote,
+    Schema,
     ServerInfo,
+    Vector,
     WriteResult,
 )
 
@@ -33,6 +41,8 @@ T = TypeVar("T")
 
 MAX_REQUEST = 4 << 20
 MAX_FILE = 25 << 20
+# No server takes more. It can have a smaller limit.
+MAX_LOAD = 256 << 20
 # The server stops at 16 MiB. The rest is for the end of the answer.
 MAX_ANSWER = 17 << 20
 MAX_ID = (1 << 63) - 1
@@ -71,6 +81,8 @@ class Request(Generic[T]):
     # A look at the server. It must show a stopped or a busy server at once.
     is_look: bool = False
     is_file: bool = False
+    # The program takes the rows one after the other, while the answer arrives.
+    is_export: bool = False
     max_answer: int = MAX_ANSWER
 
     def __repr__(self) -> str:
@@ -100,33 +112,57 @@ class Request(Generic[T]):
 def query(
     text: str, params: Mapping[str, Any] | None, max_rows: int | None, zone: str | None
 ) -> Request[Result]:
-    if not isinstance(text, str):
-        raise ConfigError(operation="query", detail="the query must be a text")
-    body: dict[str, Any] = {"query": exact(text)}
-    if params is not None:
-        body["params"] = _params(params)
+    body = _query("query", text, params, zone)
     if max_rows is not None:
         body["max_rows"] = whole(max_rows, "max_rows", least=0)
-    if zone is not None:
-        body["zone"] = zone
     return Request("query", "POST", "/v1/query", _decode.result, _json_body("query", body))
 
 
-def _params(params: Mapping[str, Any]) -> dict[str, Any]:
+def _query(
+    operation: str, text: str, params: Mapping[str, Any] | None, zone: str | None
+) -> dict[str, Any]:
+    if not isinstance(text, str):
+        raise ConfigError(operation=operation, detail="the query must be a text")
+    body: dict[str, Any] = {"query": exact(text)}
+    if params is not None:
+        body["params"] = _params(operation, params)
+    if zone is not None:
+        body["zone"] = zone
+    return body
+
+
+def _rows(answer: Answer) -> _export.Rows:
+    # ``Call`` makes this kind of answer for an export.
+    assert isinstance(answer, _export.ExportAnswer)
+    return _export.Rows(answer)
+
+
+def export(
+    text: str, params: Mapping[str, Any] | None, zone: str | None
+) -> Request[_export.Rows]:
+    body = _json_body("export", _query("export", text, params, zone))
+    return Request("export", "POST", "/v1/export", _rows, body, is_export=True)
+
+
+def schema() -> Request[Schema]:
+    return Request("schema", "GET", "/v1/schema", _decode.schema)
+
+
+def _params(operation: str, params: Mapping[str, Any]) -> dict[str, Any]:
     pairs = _pairs(params) if isinstance(params, Mapping) else [(None, None)]
     are_names = all(isinstance(name, str) and _NAME.fullmatch(name) for name, _ in pairs)
     if not are_names or len(dict(pairs)) != len(pairs):
         raise ConfigError(
-            operation="query", detail="params must be a dictionary with the names, without the $"
+            operation=operation, detail="params must be a dictionary with the names, without the $"
         )
     body: dict[str, Any] = {}
     for name, value in pairs:
         is_list = isinstance(value, list | tuple | set | frozenset)
-        found = [_param(one) for one in (value if is_list else [value])]
+        found = [_param(operation, one) for one in (value if is_list else [value])]
         if None in found:
             # The value stays out of the text. The name is from the program, not from its user.
             raise ConfigError(
-                operation="query",
+                operation=operation,
                 detail=f"the value of ${name} has no type of LobsterDB. A datetime needs a time "
                 "zone, a number must be finite, a link has no sign and no zeros before it, and a "
                 "list has no lists in it",
@@ -136,7 +172,7 @@ def _params(params: Mapping[str, Any]) -> dict[str, Any]:
     return body
 
 
-def _param(value: object) -> tuple[object] | None:
+def _param(operation: str, value: object) -> tuple[object] | None:
     """Returns the JSON form of one value in a tuple, or ``None``."""
     kind = None
     is_param = isinstance(value, Param)
@@ -149,7 +185,7 @@ def _param(value: object) -> tuple[object] | None:
     if is_param:
         if not isinstance(kind, str) or not PARAM_TYPE.fullmatch(kind):
             raise ConfigError(
-                operation="query",
+                operation=operation,
                 detail="the type of a Param is one of an answer, such as 'decimal', 'money EUR' or "
                 "'link customers', but not 'file' or 'json'",
             )
@@ -210,6 +246,169 @@ def dry_run(changes: Sequence[Mapping[str, Any]]) -> Request[DryRunResult]:
         _json_body("dry_run", body),
         # It saves nothing, but it goes to the address for writes. Only a read is sent again.
         can_retry=False,
+    )
+
+
+def load(
+    changes: Sequence[Mapping[str, Any]],
+    create: Mapping[str, Any] | Missing,
+    reason: str | None,
+) -> Request[LoadResult]:
+    head = {} if reason is None else {"reason": reason}
+    sent, labels, body = _load("load", changes, create, head)
+    return Request(
+        "load",
+        "POST",
+        "/v1/load",
+        functools.partial(_decode.loaded, sent=sent, labels=labels),
+        body,
+        content_type="application/x-ndjson",
+        changes_data=True,
+        can_retry=False,
+        takes_key=True,
+        is_file=True,
+    )
+
+
+def dry_run_load(
+    changes: Sequence[Mapping[str, Any]], create: Mapping[str, Any] | Missing
+) -> Request[LoadDryRun]:
+    sent, _, body = _load("dry_run_load", changes, create, {"dry_run": True})
+    return Request(
+        "dry_run_load",
+        "POST",
+        "/v1/load",
+        functools.partial(_decode.tried_load, sent=sent),
+        body,
+        content_type="application/x-ndjson",
+        can_retry=False,
+        is_file=True,
+    )
+
+
+def _load(
+    operation: str,
+    changes: Sequence[Mapping[str, Any]],
+    create: Mapping[str, Any] | Missing,
+    head: dict[str, Any],
+) -> tuple[tuple[str, ...], frozenset[str], bytes]:
+    """Returns the operations, the labels and the bytes of a load. Each change is one line."""
+    head = _copy(operation, head)
+    if create is not Missing.MISSING:
+        made = _copy(operation, create)
+        if not isinstance(made, dict) or not made:
+            # Without it, the changes would go to a collection that already exists.
+            raise ConfigError(
+                operation=operation,
+                detail="create must be a dictionary with the new collection. For a load without "
+                "one, leave it out",
+            )
+        if (problem := _problem_of_names(made)) is not None:
+            raise ConfigError(operation=operation, detail=f"in create, {problem}")
+        head["create"] = made
+    body = _changes(operation, changes, None)
+    lines = []
+    size = 0
+    for line in [head, *body["changes"]]:
+        # JSON has no line feed outside of a text, and in a text it is written as \\n.
+        lines.append(_dumped(operation, line))
+        if len(lines[-1]) > MAX_REQUEST:
+            detail = f"line {len(lines)} is too long. A line of a load can have 4 MiB"
+            raise ConfigError("too_large", operation=operation, detail=detail)
+        size += len(lines[-1]) + 1
+        if size > MAX_LOAD:
+            detail = "a load can have at most 256 MiB, and often less: see load_bytes of info()"
+            raise ConfigError("too_large", operation=operation, detail=detail)
+    lines.append(b"")
+    labels = frozenset(
+        change["ref"] for change in body["changes"] if isinstance(change, dict) and "ref" in change
+    )
+    return _operations(body), labels, b"\n".join(lines)
+
+
+def remember(
+    topic: str, text: str, more: dict[str, Any], reason: str | None
+) -> Request[SavedNote]:
+    given = _given("remember", more)
+    problem = _problem_of_note(given)
+    if problem is not None:
+        raise ConfigError(operation="remember", detail=problem)
+    change = {"op": "remember", "topic": topic, "text": text} | given
+    # It never has a key, because a repeated answer has no notes.
+    return Request(
+        "remember",
+        "POST",
+        "/v1/write",
+        _decode.remembered,
+        write([change], reason, "remember").body,
+        changes_data=True,
+        can_retry=False,
+    )
+
+
+def _given(operation: str, options: dict[str, Any]) -> dict[str, Any]:
+    """Returns a copy of the options that the caller gave."""
+    given = {name: value for name, value in options.items() if value is not Missing.MISSING}
+    vector = given.get("vector")
+    if isinstance(vector, Vector):
+        given["vector"] = {"model": vector.model, "values": vector.values}
+    elif vector is not None:
+        raise ConfigError(operation=operation, detail="vector must be a Vector")
+    return _copy(operation, given)
+
+
+def forget(id: int, version: int, reason: str | None) -> Request[None]:
+    if not _is_version(version):
+        raise ConfigError(operation="forget", detail=_WRONG_VERSION)
+    place = {"id": whole(id, "id"), "version": version}
+    return Request(
+        "forget",
+        "POST",
+        "/v1/write",
+        _decode.forgotten,
+        write([{"op": "forget", **place}], reason, "forget").body,
+        changes_data=True,
+        can_retry=False,
+        takes_key=True,
+    )
+
+
+def recall(filters: dict[str, Any]) -> Request[RecallResult]:
+    given = _given("recall", filters)
+    for name, value in given.items():
+        if value is None or _is_blank(value):
+            # Without the filter, the program would get other notes than it wanted.
+            raise ConfigError(
+                operation="recall",
+                detail=f"{name} must not be None or blank. To search without it, leave it out",
+            )
+    if "vector" in given and not _is_vector(given["vector"]):
+        raise ConfigError(operation="recall", detail=_WRONG_VECTOR)
+    body = _json_body("recall", given)
+    return Request("recall", "POST", "/v1/recall", _decode.recalled, body)
+
+
+def try_pattern(
+    pattern: str, values: Sequence[str], collection: str | Missing, field: str | Missing
+) -> Request[PatternResult]:
+    problem = None
+    texts = [exact(one) for one in values] if isinstance(values, list | tuple) else None
+    if not isinstance(pattern, str):
+        problem = "the pattern must be a text"
+    elif texts is None or not all(isinstance(one, str) for one in texts):
+        problem = "values must be a list of texts"
+    column = {"collection": exact(collection), "field": exact(field)}
+    names = column.values()
+    has_field = any(one is not Missing.MISSING for one in names)
+    if has_field and not all(isinstance(one, str) and not _is_blank(one) for one in names):
+        # Without the field, the program would believe that its values fit.
+        problem = "give the names of the collection and of the field, or none of them"
+    if problem is not None or texts is None:
+        raise ConfigError(operation="try_pattern", detail=problem)
+    body = {"pattern": exact(pattern), "values": texts} | ({"column": column} if has_field else {})
+    decode = functools.partial(_decode.tried_pattern, count=len(texts), has_field=has_field)
+    return Request(
+        "try_pattern", "POST", "/v1/pattern", decode, _json_body("try_pattern", body)
     )
 
 
@@ -440,9 +639,68 @@ def _has_wrong_expected(change: object) -> bool:
     return not isinstance(expected, dict) or not expected
 
 
-def _problem_of_fields(change: object) -> str | None:
-    """Looks at ``add_fields``. A program that lost a value must not get records without one."""
-    if not isinstance(change, dict) or change.get("op") != "add_fields":
+_WRONG_VERSION = (
+    "version must be the number that recall gave. Read the note again with recall"
+)
+_WRONG_REPLACES = "replaces must be the version that recall gave. Read the note again with recall"
+_WRONG_LINKS = "links must be a list with the ids of notes"
+_WRONG_VECTOR = "vector must have the name of a model, and a list with at least one finite number"
+
+
+# Without one of these, the note is another one: for more readers, or for a longer time.
+_OPTIONS_OF_NOTE = ("also", "about", "space", "source", "pinned", "until", "links", "vector")
+
+
+def _is_blank(value: object) -> bool:
+    """The server reads a blank text as left out. ``strip`` removes all that the server does."""
+    return isinstance(value, str) and not str.strip(value)
+
+
+def _problem_of_note(note: dict[str, Any]) -> str | None:
+    for name in _OPTIONS_OF_NOTE:
+        if name in note and (note[name] is None or _is_blank(note[name])):
+            return f"{name} must not be None or blank. For a note without it, leave it out"
+    links = note.get("links", [])
+    if not isinstance(links, list) or not all(map(_is_id_of_note, links)):
+        return _WRONG_LINKS
+    if "vector" in note and not _is_vector(note["vector"]):
+        return _WRONG_VECTOR
+    return None if _is_version(note.get("replaces", 1)) else _WRONG_REPLACES
+
+
+def _is_id_of_note(value: object) -> bool:
+    return _is_id(value) and value not in (0, "0")
+
+
+def _is_vector(value: object) -> bool:
+    """Looks at the form of a vector in JSON. The server knows how many numbers it can have."""
+    if not isinstance(value, dict) or value.keys() != {"model", "values"}:
+        return False
+    model, values = value["model"], value["values"]
+    if not isinstance(model, str) or _is_blank(model) or not isinstance(values, list):
+        return False
+    return bool(values) and all(
+        type(one) is int or (type(one) is float and math.isfinite(one)) for one in values
+    )
+
+
+def _is_version(value: object) -> bool:
+    return type(value) is int and 1 <= value <= MAX_ID
+
+
+def _problem_of(change: object) -> str | None:
+    """Looks for a value that the program lost, where the server would do more without it."""
+    if not isinstance(change, dict):
+        return None
+    if change.get("op") == "forget" and not _is_version(change.get("version")):
+        return _WRONG_VERSION
+    if change.get("op") == "remember":
+        return _problem_of_note(change)
+    if change.get("op") == "insert" and "ref" in change:
+        # Without its label, no other change could have a link to the record.
+        is_label = isinstance(change["ref"], str) and not _is_blank(change["ref"])
+        return None if is_label else "ref must be a text that is not empty"
+    if change.get("op") != "add_fields":
         return None
     if change.get("fields") == []:
         return "fields must have at least one field"
@@ -465,10 +723,10 @@ def _problem_of_names(change: object) -> str | None:
     return "reuse_names must be a list with at least one name. To use no name again, leave it out"
 
 
-def _operations(body: dict[str, Any]) -> frozenset[str]:
+def _operations(body: dict[str, Any]) -> tuple[str, ...]:
     """The names of the operations. They tell which members the answer must have."""
     names = [one.get("op") for one in body["changes"] if isinstance(one, dict)]
-    return frozenset(name for name in names if isinstance(name, str))
+    return tuple(name for name in names if isinstance(name, str))
 
 
 def _changes(
@@ -484,7 +742,7 @@ def _changes(
                 detail=f"expected in change {position} must be a dictionary with at least one "
                 "field. For a write that compares nothing, leave expected out",
             )
-        problem = _problem_of_fields(change) or _problem_of_names(change)
+        problem = _problem_of(change) or _problem_of_names(change)
         if problem is not None:
             raise ConfigError(operation=operation, detail=f"in change {position}, {problem}")
     if any(_has_wrong_id(change) for change in copy):
@@ -539,6 +797,8 @@ def _plain(value: object) -> object:
 
 def _copied(value: object) -> object:
     """Returns a copy with only exact types of Python. It reads each part of the value one time."""
+    if isinstance(value, Ref):
+        return {"ref": exact(value.label)}
     if isinstance(value, list | tuple):
         return [_copied(part) for part in value]
     if isinstance(value, dict):
@@ -572,8 +832,12 @@ def _no_form(operation: str) -> ConfigError:
 
 
 def _json_body(operation: str, body: Mapping[str, Any]) -> bytes:
+    return checked_size(operation, _dumped(operation, _copy(operation, body)))
+
+
+def _dumped(operation: str, copy: Mapping[str, Any]) -> bytes:
+    """Writes a value that ``_copy`` returned."""
     data = None
-    copy = _copy(operation, body)
     try:
         text = json.dumps(
             copy, ensure_ascii=False, allow_nan=False, separators=(",", ":"), default=_plain
@@ -584,7 +848,7 @@ def _json_body(operation: str, body: Mapping[str, Any]) -> bytes:
         pass
     if data is None:
         raise _no_form(operation)
-    return checked_size(operation, data)
+    return data
 
 
 def checked_size(operation: str, data: bytes) -> bytes:

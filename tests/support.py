@@ -216,6 +216,44 @@ def result(rows: list[list[Any]], *types: str, columns: list[str] | None = None)
     return {"columns": names, "types": list(types), "rows": rows, "stats": stats}
 
 
+class BlockingExport:
+    """Gives the export of the async client the methods of the sync one."""
+
+    def __init__(self, inner: Any, run: Callable[[Any], Any]) -> None:
+        self.inner, self._run = inner, run
+        self.columns, self.types = inner.columns, inner.types
+
+    def __enter__(self) -> BlockingExport:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
+
+    def close(self) -> None:
+        self._run(self.inner.close())
+
+    def __iter__(self) -> Any:
+        return self._each(aiter(self.inner))
+
+    def records(self) -> Any:
+        return self._each(self.inner.records())
+
+    def _each(self, rows: Any) -> Any:
+        end = object()
+
+        async def following() -> Any:
+            return await anext(rows, end)
+
+        async def leave() -> None:
+            await rows.aclose()
+
+        try:
+            while (row := self._run(following())) is not end:
+                yield row
+        finally:
+            self._run(leave())
+
+
 class Blocking:
     """Gives the async client the methods of the sync one, so that one test covers both."""
 
@@ -225,6 +263,9 @@ class Blocking:
 
     def __getattr__(self, name: str) -> Any:
         method = getattr(self.inner, name)
+        if name == "export":
+            run = self._loop.run_until_complete
+            return lambda *a, **k: BlockingExport(run(method(*a, **k)), run)
         if name.startswith("iter_"):
 
             def collect(**options: Any) -> list[Any]:

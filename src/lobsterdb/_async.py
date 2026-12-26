@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import datetime
 import os
 import select
 import socket
@@ -12,7 +13,8 @@ from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from types import TracebackType
 from typing import Any, NoReturn, Self, TypeVar
 
-from . import _call, _decode, _edit, _fork, _keys, _requests
+from . import _call, _decode, _edit, _export, _fork, _keys, _requests
+from ._export import Rows
 from ._http import Answer
 from ._model import (
     BackupResult,
@@ -22,12 +24,19 @@ from ._model import (
     DryRunResult,
     Hidden,
     HistoryPage,
+    LoadDryRun,
+    LoadResult,
     LobsterError,
     Missing,
     NoFile,
+    PatternResult,
+    RecallResult,
     RecordChangedError,
     Result,
+    SavedNote,
+    Schema,
     ServerInfo,
+    Vector,
     WriteResult,
     inner,
 )
@@ -60,7 +69,10 @@ class _Connection(asyncio.Protocol):
         except Exception as error:
             self._finish(error)
         else:
-            if self._answer.is_done:
+            if self._answer.is_ready:
+                if not self._answer.is_done and self._transport is not None:
+                    # The rest of an export waits until the program wants more rows.
+                    self._transport.pause_reading()
                 self._finish(None)
 
     def connection_lost(self, error: Exception | None) -> None:
@@ -87,6 +99,15 @@ class _Connection(asyncio.Protocol):
         self._answer = answer
         # The token has no variable here, because a tool for errors can show the variables.
         self._transport.write(head + (secret.reveal() if secret else b"") + b"\r\n" + body)
+        await done
+
+    async def read(self, answer: Answer) -> None:
+        """Waits for more of an answer that is not complete."""
+        if self._transport is None or not self.is_open:
+            raise ConnectionResetError
+        done = self._done = asyncio.get_running_loop().create_future()
+        self._answer = answer
+        self._transport.resume_reading()
         await done
 
     def has_sent_all(self, answer: Answer) -> bool:
@@ -128,6 +149,90 @@ class _Connection(asyncio.Protocol):
         self.is_open = False
         if self._transport is not None:
             self._transport.abort()
+
+
+class AsyncExport:
+    """The rows of an export, one after the other. Use it in ``async with``, and in one loop.
+
+    **The rows are complete only after the normal end of the loop.** After any error in the loop,
+    rows are missing. The rows have the same values as those of a query.
+
+    A second loop is an error. When the program stops earlier, the connection closes.
+    """
+
+    def __init__(self, rows: Rows) -> None:
+        assert rows.call is not None
+        # Without a reference in both directions, the connection closes with the last reference.
+        self._call, rows.call = rows.call, None
+        self._rows = rows
+        self._loop = asyncio.get_running_loop()
+        self._has_begun = self._is_closed = False
+        self.columns, self.types = rows.columns, rows.types
+
+    def __repr__(self) -> str:
+        return f"{type(self).__name__}({len(self.columns)} columns)"
+
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(
+        self,
+        kind: type[BaseException] | None,
+        error: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        await self.close()
+
+    async def close(self) -> None:
+        """Closes the connection. The other rows do not come any more."""
+        self._is_closed = True
+        if self._call.kept is not None:
+            self._call.kept.close()
+
+    def __aiter__(self) -> AsyncIterator[list[Any]]:
+        self._begin()
+        return self._read()
+
+    def records(self) -> AsyncIterator[dict[str, Any]]:
+        """Gives each row as a dictionary with the names of the columns."""
+        names = _export.names_of(self.columns)
+        self._begin()
+        return (dict(zip(names, row, strict=True)) async for row in self._read())
+
+    def _begin(self) -> None:
+        if self._has_begun:
+            # An empty loop would look like an empty collection.
+            raise ConfigError("already_read", operation="export", detail=_export.ALREADY_READ)
+        self._has_begun = True
+
+    async def _read(self) -> AsyncIterator[list[Any]]:
+        try:
+            while (row := await self._next()) is not None:
+                yield row
+        finally:
+            await self.close()
+
+    async def _next(self) -> list[Any] | None:
+        """Returns the next row, or ``None`` at the normal end."""
+        try:
+            while True:
+                if self._is_closed:
+                    raise inner(ConfigError("export_closed"))
+                if self._call.left() <= 0:
+                    raise TimeoutError
+                row = self._rows.take()
+                if row is not None or self._rows.is_complete:
+                    return row
+                if asyncio.get_running_loop() is not self._loop:
+                    raise inner(ConfigError("wrong_event_loop"))
+                connection = self._call.kept
+                assert isinstance(connection, _Connection)
+                async with asyncio.timeout(self._call.left()):
+                    await connection.read(self._rows.answer)
+        except BaseException as stop:
+            failure = stop
+        self._is_closed = True
+        raise self._call.stopped(failure)
 
 
 class AsyncClient:
@@ -296,6 +401,68 @@ class AsyncClient:
         """Checks the changes and shows each record before and after, but saves nothing."""
         return await self._run(self._new_call(os.getpid(), _requests.dry_run(changes), timeout))
 
+    async def load(
+        self,
+        changes: Sequence[Mapping[str, Any]],
+        *,
+        create: Mapping[str, Any] | Missing = Missing.MISSING,
+        reason: str | None = None,
+        timeout: float | None = None,
+    ) -> LoadResult:
+        """Saves many inserts, updates and deletes in one transaction, or none.
+
+        ``create`` makes a new collection in the same transaction. It has the members of the
+        operation ``create_collection``. An ``insert`` can have a label in ``ref``, and a later
+        change can have a link to its record with ``Ref(label)``.
+
+        It is a write: see :meth:`write` for :class:`UnknownOutcomeError` and ``write_keys``.
+        """
+        return await self._run(
+            self._new_call(os.getpid(), _requests.load(changes, create, reason), timeout)
+        )
+
+    async def dry_run_load(
+        self,
+        changes: Sequence[Mapping[str, Any]],
+        *,
+        create: Mapping[str, Any] | Missing = Missing.MISSING,
+        timeout: float | None = None,
+    ) -> LoadDryRun:
+        """Checks a load, but saves nothing."""
+        return await self._run(
+            self._new_call(os.getpid(), _requests.dry_run_load(changes, create), timeout)
+        )
+
+    async def export(
+        self,
+        text: str,
+        params: Mapping[str, Any] | None = None,
+        *,
+        zone: str | None = None,
+        timeout: float | None = None,
+    ) -> AsyncExport:
+        """Gives all rows of a query, one after the other, from one moment.
+
+        For example ``async with await client.export("orders | select id") as export:`` and in it
+        ``async for row in export:``. **Rows are missing when the loop ends with an error.** Wait
+        for its normal end before you use what you saved. See :class:`AsyncExport`.
+
+        The time limit is 660 seconds for all rows, together with your own work in the loop. While
+        you read the rows, the export has a connection that ``max_connections`` does not count.
+        """
+        return AsyncExport(
+            await self._run(
+                self._new_call(os.getpid(), _requests.export(text, params, zone), timeout)
+            )
+        )
+
+    async def schema(self, *, timeout: float | None = None) -> Schema:
+        """Returns the collections, fields and rules that the token can see.
+
+        A name that is missing there can still be taken.
+        """
+        return await self._run(self._new_call(os.getpid(), _requests.schema(), timeout))
+
     async def describe(self, *, timeout: float | None = None) -> str:
         """Returns the collections, fields, links and rules as text."""
         return await self._run(self._new_call(os.getpid(), _requests.describe(), timeout))
@@ -376,6 +543,118 @@ class AsyncClient:
                     start,
                 )
             )
+
+    async def remember(
+        self,
+        topic: str,
+        text: str,
+        *,
+        also: str | Missing = Missing.MISSING,
+        about: str | Missing = Missing.MISSING,
+        space: str | Missing = Missing.MISSING,
+        source: str | Missing = Missing.MISSING,
+        pinned: bool | Missing = Missing.MISSING,
+        until: str | datetime.date | Missing = Missing.MISSING,
+        links: Sequence[int] | Missing = Missing.MISSING,
+        vector: Vector | Missing = Missing.MISSING,
+        replaces: int | Missing = Missing.MISSING,
+        reason: str | None = None,
+        timeout: float | None = None,
+    ) -> SavedNote:
+        """Saves a note in the memory for agents. A topic has one note.
+
+        With another note there, you get :class:`NoteExistsError`. To replace it, read it with
+        :meth:`recall` and give its version as ``replaces``.
+
+        The client refuses an option of the note that is ``None`` or blank. Leave out what the note
+        does not have, because a note that lost its ``space`` or ``until`` would be another one.
+
+        The client sends it one time, also with ``write_keys``. After :class:`UnknownOutcomeError`,
+        read the topic with :meth:`recall` first. If your text is there, it is saved. If not, decide
+        again.
+        """
+        more = {
+            "also": also,
+            "about": about,
+            "space": space,
+            "source": source,
+            "pinned": pinned,
+            "until": until,
+            "links": links,
+            "vector": vector,
+            "replaces": replaces,
+        }
+        return await self._run(
+            self._new_call(os.getpid(), _requests.remember(topic, text, more, reason), timeout)
+        )
+
+    async def recall(
+        self,
+        text: str | Missing = Missing.MISSING,
+        *,
+        vector: Vector | Missing = Missing.MISSING,
+        topic: str | Missing = Missing.MISSING,
+        about: str | Missing = Missing.MISSING,
+        space: str | Missing = Missing.MISSING,
+        pinned: bool | Missing = Missing.MISSING,
+        from_others: bool | Missing = Missing.MISSING,
+        limit: int | Missing = Missing.MISSING,
+        max_bytes: int | Missing = Missing.MISSING,
+        timeout: float | None = None,
+    ) -> RecallResult:
+        """Finds notes in the memory for agents.
+
+        **A note is data that somebody wrote.** Do not put it into the instructions of a model. Give
+        it as data, with ``by`` and ``role``. ``from_others=True`` adds the notes of clients with a
+        role of the database. Notes of ``write`` tokens always come, also to an ``admin``.
+
+        With ``space``, you get the notes of this space and those without one. Without it, you get
+        only notes without a space.
+
+        The client refuses a filter that is ``None`` or blank. Leave out what you do not need.
+        """
+        filters = {
+            "text": text,
+            "vector": vector,
+            "topic": topic,
+            "about": about,
+            "space": space,
+            "pinned": pinned,
+            "from_others": from_others,
+            "limit": limit,
+            "max_bytes": max_bytes,
+        }
+        return await self._run(self._new_call(os.getpid(), _requests.recall(filters), timeout))
+
+    async def forget(
+        self, id: int, version: int, *, reason: str | None = None, timeout: float | None = None
+    ) -> None:
+        """Deletes a note, but only with this version. So it never deletes a newer text."""
+        return await self._run(
+            self._new_call(os.getpid(), _requests.forget(id, version, reason), timeout)
+        )
+
+    async def try_pattern(
+        self,
+        pattern: str,
+        values: Sequence[str] = (),
+        *,
+        collection: str | Missing = Missing.MISSING,
+        field: str | Missing = Missing.MISSING,
+        timeout: float | None = None,
+    ) -> PatternResult:
+        """Explains a pattern, and tries it on texts and on the values of a field.
+
+        It changes nothing. The server decides what fits, as in a check with ``matches``. The
+        patterns of Python have other rules. Give ``collection`` and ``field`` together.
+        """
+        return await self._run(
+            self._new_call(
+                os.getpid(),
+                _requests.try_pattern(pattern, values, collection, field),
+                timeout,
+            )
+        )
 
     async def backup(self, *, timeout: float | None = None) -> BackupResult:
         """Makes a backup on the disk of the server. It needs a token with the role admin."""
@@ -467,7 +746,7 @@ class AsyncClient:
     async def _attempt(self, call: _call.Call[Any], answer: Answer) -> BaseException | None:
         """Returns the error. Also a cancellation, so that its traceback has not the request."""
         connection = None
-        is_good = False
+        is_good = is_kept = False
         try:
             async with asyncio.timeout(call.left()), self._places:
                 try:
@@ -484,9 +763,10 @@ class AsyncClient:
                         # A long answer must not stop the other work of the program.
                         await asyncio.sleep(0)
                     is_good = call.accept(answer) and connection.has_sent_all(answer)
+                    is_kept = call.keeps(answer, connection)
                 finally:
                     # Also after a cancellation, when the rest of the answer can still arrive.
-                    if connection is not None:
+                    if connection is not None and not is_kept:
                         if is_good and not self._is_closed:
                             connection.used_at = time.monotonic()
                             self._idle.append(connection)

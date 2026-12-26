@@ -191,7 +191,15 @@ class Contract(Attack):
             "info": (lambda c: c.info(), 3),
             "history": (lambda c: c.history(), 3),
             "download": (lambda c: c.download_file("a", 1, "f"), 3),
+            "recall": (lambda c: c.recall(), 3),
+            "try_pattern": (lambda c: c.try_pattern("a"), 3),
+            "schema": (lambda c: c.schema(), 3),
+            "export": (lambda c: c.export("things"), 3),
+            "load": (lambda c: c.load(WRITE), 1),
+            "dry_run_load": (lambda c: c.dry_run_load(WRITE), 1),
             "write": (lambda c: c.write(WRITE), 1),
+            "remember": (lambda c: c.remember("a", "b"), 1),
+            "forget": (lambda c: c.forget(1, 1), 1),
             "dry_run": (lambda c: c.dry_run(WRITE), 1),
             "upload": (lambda c: c.upload_file("a", 1, "f", name="n", content=b""), 1),
             "backup": (lambda c: c.backup(), 1),
@@ -225,8 +233,18 @@ class Contract(Attack):
     @both
     def test_only_a_repeated_answer_has_the_id_0(self, kind) -> None:
         body = {"committed": True, "inserted_ids": ["7", "0", "9"], "defaults_complete": False}
-        with kind(self.false(answer(body, 200, "Lobster-Replayed: yes")).url, MARKER) as client:
+        info = answer({"version": "9", "idempotency": {"seconds": 3600}})
+
+        def server(data: bytes) -> str:
+            return self.false(lambda one, _: info if one.startswith(b"GET ") else data).url
+
+        repeated = server(answer(body, 200, "Lobster-Replayed: yes"))
+        with kind(repeated, MARKER, write_keys=True) as client:
             got = client.write(WRITE)
+        self.assertIs(got.replayed, True)
+        # The server cannot know a write without a key again, so nobody believes this header.
+        with kind(repeated, MARKER) as client:
+            self.fails(lobsterdb.UnknownOutcomeError, lambda: client.write(WRITE))
         self.assertEqual(got.inserted_ids, [7, None, 9])
         self.assertEqual((got.defaults, got.defaults_complete), ([], False))
         for headers in ([], ["Lobster-Replayed: no"]):
@@ -235,8 +253,22 @@ class Contract(Attack):
         # In a repeated answer, only the text "0" means that there is no id.
         for wrong in ("00", "-0", "07", 0, None, ""):
             data = answer(body | {"inserted_ids": [wrong]}, 200, "Lobster-Replayed: yes")
-            with kind(self.false(data).url, MARKER) as client:
+            with kind(server(data), MARKER, write_keys=True) as client:
                 self.fails(lobsterdb.UnknownOutcomeError, lambda c=client: c.write(WRITE))
+        plain = answer({"committed": True, "inserted_ids": ["7"]}, 200, "Lobster-Replayed: yes")
+        with kind(server(plain), MARKER) as client:
+            self.assertIs(client.write(WRITE).replayed, False)
+
+    @both
+    def test_a_code_of_another_version_of_the_api(self, kind) -> None:
+        good = answer({"error": {"code": "not_unique", "message": "x"}}, 409)
+        for value in (b"2", b"", b"1, 1", b"10"):
+            other = good.replace(b"Lobster-Api-Version: 1", b"Lobster-Api-Version: " + value)
+            self.assertNotEqual(other, good)
+            with kind(self.false(other).url, MARKER) as client:
+                self.fails(lobsterdb.UnknownOutcomeError, lambda c=client: c.write(WRITE))
+        with kind(self.false(good).url, MARKER) as client:
+            self.fails(lobsterdb.RequestError, lambda: client.write(WRITE))
 
     @both
     def test_defaults_can_leave_out_a_record(self, kind) -> None:
@@ -392,11 +424,19 @@ class Contract(Attack):
                 method = found[1].upper()
             elif found := re.fullmatch(r"      x-read: (true|false)", line):
                 contract[method, path] = found[1] == "true"
-        self.assertEqual((sum(contract.values()), len(contract)), (10, 14))
+        self.assertEqual((sum(contract.values()), len(contract)), (12, 16))
         requests = {
             "query": _requests.query("things", None, None, None),
             "write": _requests.write(WRITE, None),
             "dry_run": _requests.dry_run(WRITE),
+            "remember": _requests.remember("a", "b", {}, None),
+            "forget": _requests.forget(1, 1, None),
+            "recall": _requests.recall({}),
+            "try_pattern": _requests.try_pattern("a", [], "b", "c"),
+            "schema": _requests.schema(),
+            "export": _requests.export("things", None, None),
+            "load": _requests.load(WRITE, {"collection": "a"}, None),
+            "dry_run_load": _requests.dry_run_load(WRITE, {"collection": "a"}),
             "history": _requests.history(None, None, None, None, None),
             "upload_file": _requests.upload_file("a", 1, "f", "n", b"", None),
             "download_file": _requests.download_file("a", 1, "f"),
@@ -417,6 +457,39 @@ class Contract(Attack):
         for name, request in requests.items():
             route = request.method, request.target.split("?")[0]
             self.assertIs(request.can_retry, contract[route], name)
+
+    def test_the_client_has_each_part_of_the_list(self) -> None:
+        lines = (programs.PACKAGE / "conformance/parts.ndjson").read_text().splitlines()
+        parts = [json.loads(line) for line in lines]
+        wanted = {part["name"] for part in parts if part.get("sdk") == "yes"}
+        later = {part["name"] for part in parts if part.get("sdk", "").startswith("later")}
+        calls = {
+            "insert": "insert update delete".split(),
+            "remember": ["remember"],
+            "forget": ["forget"],
+            "health": ["/healthz"],
+            "ready": ["/readyz"],
+            "info": ["/v1/info"],
+            "describe": ["/v1/describe"],
+            "query": ["/v1/query"],
+            "write": ["/v1/write"],
+            "history": ["/v1/history"],
+            "backup": ["/v1/backup"],
+            "download_file": ["/v1/file"],
+            "recall": ["/v1/recall"],
+            "try_pattern": ["/v1/pattern"],
+            "schema": ["/v1/schema"],
+            "export": ["/v1/export"],
+            "load": ["/v1/load"],
+        }
+        has = set(itertools.chain(*calls.values()))
+        for kind in (lobsterdb.Client, lobsterdb.AsyncClient):
+            for name in calls:
+                self.assertTrue(name == "insert" or callable(getattr(kind, name)), name)
+        # The list can be older than this client, so it says "later" for the newest calls.
+        self.assertLessEqual(wanted, has)
+        self.assertLessEqual(has - wanted, later)
+        self.assertLessEqual(later, has)
 
 
 if __name__ == "__main__":

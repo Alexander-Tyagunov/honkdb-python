@@ -18,13 +18,31 @@ from ._model import (
     Download,
     DryRunResult,
     HistoryPage,
+    LoadDryRun,
+    LoadResult,
+    Note,
+    PatternColumn,
+    PatternExample,
+    PatternFit,
+    PatternPart,
+    PatternResult,
     ProtocolError,
+    RecallResult,
     Renamed,
     Result,
+    SavedNote,
+    Schema,
+    SchemaCaller,
+    SchemaCheck,
+    SchemaCollection,
+    SchemaComputed,
+    SchemaField,
+    SchemaHistory,
     SecondLink,
     ServerInfo,
     ServerMessage,
     Stats,
+    UnknownOutcomeError,
     WriteResult,
     inner,
     too_large,
@@ -43,10 +61,22 @@ _HASH = re.compile(r"[0-9a-f]{64}")
 _CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 _STATES = ("before", "after", "record")
 # The members that a write and a dry run have.
-_BOTH = ("types", "triggers", "added_fields", "second_links", "renamed", "schema_kept")
+_BOTH = ("types", "triggers", "added_fields", "second_links", "renamed", "schema_kept", "notes")
 _ONLY_WRITE = ("defaults", "defaults_complete", "note")
 _RENAMES = {"rename_field", "rename_collection"}
 _ONLY_DRY_RUN = ("roles_changed", "outside", "older_versions", "reuse_risk")
+# The members that each note has, and those that some have.
+_NOTE = ("topic", "text", "by", "role", "created", "updated")
+_MORE = ("also", "about", "space", "source", "until")
+_LOAD = ("inserted", "updated", "deleted")
+_COLLECTION = (
+    *("name", "access", "memory", "is_filtered", "count"),
+    *("fields", "computed", "checks", "unique_together"),
+)
+_FIELD = (
+    *("name", "type", "choices", "indexed", "required", "unique"),
+    *("default", "default_expression", "auto"),
+)
 # The most that LobsterDB sends: a JSON value can have 127 levels, and 4 more are around it.
 MAX_DEPTH = 131
 # The check of an answer has steps of this size. Between them, the call looks at its time limit.
@@ -273,16 +303,24 @@ def _is_json_in_record(body: Any, place: Place, collection: str | None = None) -
     return isinstance(fields, dict) and fields.get(place[3]) == "json"
 
 
+def columns_of(body: dict[str, Any]) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Returns the names of the columns and their types."""
+    columns, types = _list_of(body, "columns", str), _list_of(body, "types", str)
+    if len(columns) != len(types):
+        raise _wrong(detail="the types do not fit the columns")
+    return tuple(columns), tuple(types)
+
+
 def result(answer: Answer) -> Result:
     body = _object(answer, _is_json_in_row)
-    columns, types = _list_of(body, "columns", str), _list_of(body, "types", str)
+    columns, types = columns_of(body)
     rows = _list_of(body, "rows", list)
-    if len(columns) != len(types) or any(len(row) != len(columns) for row in rows):
+    if any(len(row) != len(columns) for row in rows):
         raise _wrong(detail="the rows do not fit the columns")
     for at, kind in enumerate(types):
-        convert = _converter(kind)
+        convert = converter(kind)
         if convert is not None:
-            _convert(rows, at, convert)
+            convert_column(rows, at, convert)
             answer.check_time()
     source = _get(body, "stats", dict)
     stats = Stats(
@@ -294,8 +332,8 @@ def result(answer: Answer) -> Result:
         other=_others(source, "rows", "truncated", "plan", "scanned", "elapsed_us"),
     )
     return Result(
-        columns=tuple(columns),
-        types=tuple(types),
+        columns=columns,
+        types=types,
         rows=rows,
         stats=stats,
         other=_others(body, "columns", "types", "rows", "stats"),
@@ -351,7 +389,7 @@ def _to_hash(value: Any) -> str:
     return value
 
 
-def _converter(kind: str) -> Callable[[Any], Any] | None:
+def converter(kind: str) -> Callable[[Any], Any] | None:
     if kind == "int":
         return _to_int
     if kind.startswith("link "):
@@ -361,7 +399,7 @@ def _converter(kind: str) -> Callable[[Any], Any] | None:
     return {"float": _to_float, "json": _with_floats, "file": _to_file}.get(kind)
 
 
-def _convert(rows: list[list[Any]], at: int, convert: Callable[[Any], Any]) -> None:
+def convert_column(rows: list[list[Any]], at: int, convert: Callable[[Any], Any]) -> None:
     is_wrong = False
     try:
         for row in rows:
@@ -415,7 +453,7 @@ def _typed(
                     continue
                 for field, value in values.items():
                     kind = fields.get(field, "")
-                    convert = _to_id if kind.startswith("link ") else _converter(kind)
+                    convert = _to_id if kind.startswith("link ") else converter(kind)
                     if convert is not None and value is not None:
                         values[field] = convert(value)
     except (ValueError, ArithmeticError):
@@ -525,7 +563,41 @@ def _text(body: dict[str, Any], name: str) -> str | None:
     return _get(body, name, str) if name in body else None
 
 
-def write(answer: Answer, sent: frozenset[str] = frozenset()) -> WriteResult:
+def _record_id(source: dict[str, Any]) -> int:
+    try:
+        return _to_id(source.get("id"))
+    except ValueError:
+        pass
+    raise _wrong(detail="the answer has no valid 'id'")
+
+
+def _note_version(source: dict[str, Any]) -> int:
+    if (version := _get(source, "version", int)) < 1:
+        raise _wrong(detail="the answer has no valid 'version'")
+    return version
+
+
+def _saved_notes(body: dict[str, Any], count: int, is_tried: bool) -> list[SavedNote] | None:
+    """Reads the notes, one for each ``remember``. Without them, a write can still be saved."""
+    if "notes" not in body:
+        return None if count else []
+    sources = _list_of(body, "notes", dict)
+    if len(sources) != count:
+        # The program could take the id of another note.
+        raise _wrong(detail="the answer has not one note for each 'remember'")
+    return [
+        SavedNote(
+            # Only a dry run has a note without an id: a new one.
+            id=None if is_tried and source.get("id", "") is None else _record_id(source),
+            version=_note_version(source),
+            changed=_get(source, "changed", bool),
+            other=_others(source, "id", "version", "changed"),
+        )
+        for source in sources
+    ]
+
+
+def write(answer: Answer, sent: tuple[str, ...] = ()) -> WriteResult:
     body = _object(answer, _is_json_in_record)
     if body.get("committed") is not True:
         raise _wrong(detail="the answer does not say that the data is saved")
@@ -549,14 +621,22 @@ def write(answer: Answer, sent: frozenset[str] = frozenset()) -> WriteResult:
         if "schema_kept" in body or not is_replayed
         else None,
         note=_text(body, "note"),
+        notes=_saved_notes(body, sent.count("remember"), False),
         other=_others(body, "committed", "inserted_ids", "change", *_BOTH, *_ONLY_WRITE),
     )
 
 
-def dry_run(answer: Answer, sent: frozenset[str] = frozenset()) -> DryRunResult:
-    body = _object(answer, _is_json_in_record)
+def _check_tried(body: dict[str, Any]) -> None:
     if body.get("dry_run") is not True or body.get("committed") is not False:
-        raise _wrong(detail="the answer is not the one of a dry run")
+        # A server that does not know the member would save the changes.
+        raise inner(
+            UnknownOutcomeError(detail="invalid_answer. The answer is not the one of a dry run")
+        )
+
+
+def dry_run(answer: Answer, sent: tuple[str, ...] = ()) -> DryRunResult:
+    body = _object(answer, _is_json_in_record)
+    _check_tried(body)
     types, records = _types(body), _list_of(body, "records", dict)
     _typed(answer, records, types)
     added_fields, second_links = _new_fields(body, "add_fields" not in sent)
@@ -573,7 +653,249 @@ def dry_run(answer: Answer, sent: frozenset[str] = frozenset()) -> DryRunResult:
         outside=_text(body, "outside"),
         older_versions=_text(body, "older_versions"),
         reuse_risk=_text(body, "reuse_risk"),
+        notes=_saved_notes(body, sent.count("remember"), True),
         other=_others(body, "committed", "dry_run", "records", "more", *_BOTH, *_ONLY_DRY_RUN),
+    )
+
+
+def _load_counts(body: dict[str, Any], sent: tuple[str, ...]) -> dict[str, int]:
+    names = {"inserted": "insert", "updated": "update", "deleted": "delete"}
+    counts = {name: _count(body, name) for name in names}
+    if any(counts[name] != sent.count(kind) for name, kind in names.items()):
+        raise _wrong(detail="the answer has not the numbers of the changes that were sent")
+    return counts
+
+
+def _refs(
+    body: dict[str, Any], labels: frozenset[str], is_replayed: bool
+) -> dict[str, int] | None:
+    if is_replayed or "refs" not in body or body.get("refs_complete") is False:
+        return None if labels else {}
+    refs = _get(body, "refs", dict)
+    try:
+        if refs.keys() <= labels:
+            return {label: _to_id(id) for label, id in refs.items()}
+    except ValueError:
+        pass
+    raise _wrong(detail="the answer has no valid 'refs'")
+
+
+def loaded(answer: Answer, sent: tuple[str, ...], labels: frozenset[str]) -> LoadResult:
+    body = _object(answer)
+    if body.get("committed") is not True or "dry_run" in body:
+        raise _wrong(detail="the answer does not say that the data is saved")
+    is_replayed = answer.headers.get(b"lobster-replayed") == b"yes"
+    return LoadResult(
+        change=_get(body, "change", int) if "change" in body else None,
+        **_load_counts(body, sent),
+        refs=_refs(body, labels, is_replayed),
+        replayed=is_replayed,
+        other=_others(body, "committed", "change", *_LOAD, "refs", "refs_complete"),
+    )
+
+
+def tried_load(answer: Answer, sent: tuple[str, ...]) -> LoadDryRun:
+    body = _object(answer)
+    _check_tried(body)
+    return LoadDryRun(
+        **_load_counts(body, sent),
+        roles_changed=_told(body, "roles_changed"),
+        other=_others(body, "committed", "dry_run", *_LOAD, "roles_changed"),
+    )
+
+
+def _is_default(_: Any, place: Place) -> bool:
+    """Is it the default of a field? It can have the type json."""
+    names = (place[0], place[2], place[4]) if len(place) == 5 else ()
+    return names == ("collections", "fields", "default")
+
+
+def _or_none(source: dict[str, Any], name: str, kind: type[T]) -> T | None:
+    """Reads a member that must be there and can be null."""
+    return None if source.get(name, 0) is None else _get(source, name, kind)
+
+
+def schema(answer: Answer) -> Schema:
+    body = _object(answer, _is_default)
+    caller = _get(body, "caller", dict)
+    history = _or_none(body, "history", dict) if "history" in body else None
+    return Schema(
+        version=_get(body, "version", str),
+        zone=_get(body, "zone", str),
+        is_history_told="history" in body,
+        history=None
+        if history is None
+        else SchemaHistory(days=_or_none(history, "days", int), other=_others(history, "days")),
+        caller=SchemaCaller(
+            name=_get(caller, "name", str),
+            role=_get(caller, "role", str),
+            database_role=_or_none(caller, "database_role", str),
+            can_remember=_get(caller, "can_remember", bool, False),
+            other=_others(caller, "name", "role", "database_role", "can_remember"),
+        ),
+        collections=[_collection(one) for one in _list_of(body, "collections", dict)],
+        other=_others(body, "version", "zone", "history", "caller", "collections"),
+    )
+
+
+def _collection(source: dict[str, Any]) -> SchemaCollection:
+    unique = _list_of(source, "unique_together", list, [])
+    if any(type(name) is not str for group in unique for name in group):
+        raise _wrong(detail="the answer has no valid 'unique_together'")
+    if (count := _or_none(source, "count", int)) is not None:
+        count = _count(source, "count")
+    return SchemaCollection(
+        name=_get(source, "name", str),
+        access=_get(source, "access", str),
+        memory=_get(source, "memory", bool, False),
+        is_filtered=_get(source, "is_filtered", bool),
+        count=count,
+        fields=[_field(one) for one in _list_of(source, "fields", dict)],
+        computed=[
+            SchemaComputed(
+                name=_get(one, "name", str),
+                type=_get(one, "type", str),
+                expression=_get(one, "expression", str),
+                other=_others(one, "name", "type", "expression"),
+            )
+            for one in _list_of(source, "computed", dict)
+        ],
+        checks=[
+            SchemaCheck(
+                condition=_get(one, "condition", str),
+                message=_text(one, "message"),
+                other=_others(one, "condition", "message"),
+            )
+            for one in _list_of(source, "checks", dict, [])
+        ],
+        unique_together=unique,
+        other=_others(source, *_COLLECTION),
+    )
+
+
+def _field(source: dict[str, Any]) -> SchemaField:
+    return SchemaField(
+        name=_get(source, "name", str),
+        type=_get(source, "type", str),
+        choices=_list_of(source, "choices", str, []),
+        indexed=_get(source, "indexed", bool),
+        required=_get(source, "required", bool),
+        unique=_get(source, "unique", bool),
+        default=_with_floats(source.get("default")),
+        default_expression=_text(source, "default_expression"),
+        auto=_text(source, "auto"),
+        other=_others(source, *_FIELD),
+    )
+
+
+def remembered(answer: Answer) -> SavedNote:
+    notes = write(answer, ("remember",)).notes
+    if notes is None:
+        raise _wrong(detail="the answer does not tell the saved note")
+    return notes[0]
+
+
+def forgotten(answer: Answer) -> None:
+    write(answer)
+
+
+def recalled(answer: Answer) -> RecallResult:
+    body = _object(answer)
+    notes = []
+    for at, source in enumerate(_list_of(body, "notes", dict)):
+        if at % 1000 == 999:
+            answer.check_time()
+        notes.append(_note(source))
+    return RecallResult(
+        notes=notes,
+        more=_get(body, "more", int),
+        from_others=_get(body, "from_others", int),
+        other=_others(body, "notes", "more", "from_others"),
+    )
+
+
+def _note_links(source: dict[str, Any]) -> list[int]:
+    try:
+        return [_to_id(id) for id in _get(source, "links", list, [])]
+    except ValueError:
+        pass
+    raise _wrong(detail="the answer has no valid 'links' of a note")
+
+
+def _note(source: dict[str, Any]) -> Note:
+    texts = {name: _get(source, name, str) for name in _NOTE}
+    texts |= {name: _get(source, name, str) for name in _MORE if name in source}
+    return Note(
+        id=_record_id(source),
+        version=_note_version(source),
+        pinned=_get(source, "pinned", bool, False),
+        links=_note_links(source),
+        other=_others(source, "id", "version", "pinned", "links", *_NOTE, *_MORE),
+        **texts,
+    )
+
+
+def tried_pattern(answer: Answer, count: int, has_field: bool) -> PatternResult:
+    body = _object(answer)
+    parts = [
+        PatternPart(
+            start=_count(source, "start"),
+            end=_count(source, "end"),
+            level=_count(source, "level"),
+            text=_get(source, "text", str),
+            other=_others(source, "start", "end", "level", "text"),
+        )
+        for source in _list_of(body, "parts", dict)
+    ]
+    values = [
+        PatternFit(**_fit(source), other=_others(source, "fits", "stops_at"))
+        for source in _list_of(body, "values", dict)
+    ]
+    if len(values) != count:
+        raise _wrong(detail="the answer has not one result for each text")
+    if has_field != ("column" in body):
+        # Without this check, a program could believe that the field was tried.
+        raise _wrong(detail="the answer does not fit the question about a field")
+    return PatternResult(
+        parts=parts,
+        values=values,
+        column=_pattern_column(_get(body, "column", dict)) if has_field else None,
+        other=_others(body, "parts", "values", "column"),
+    )
+
+
+def _count(source: dict[str, Any], name: str) -> int:
+    if (number := _get(source, name, int)) < 0:
+        raise _wrong(detail=f"the answer has no valid '{name}'")
+    return number
+
+
+def _fit(source: dict[str, Any]) -> dict[str, Any]:
+    fits = _get(source, "fits", bool)
+    stops_at = _count(source, "stops_at") if "stops_at" in source else None
+    if fits and stops_at is not None:
+        raise _wrong(detail="the answer has a text that fits and does not fit")
+    return {"fits": fits, "stops_at": stops_at}
+
+
+def _pattern_column(source: dict[str, Any]) -> PatternColumn:
+    examples = [
+        PatternExample(
+            id=_record_id(one),
+            value=_get(one, "value", str),
+            cut=_get(one, "cut", bool),
+            **_fit(one),
+            other=_others(one, "id", "value", "cut", "fits", "stops_at"),
+        )
+        for one in _list_of(source, "examples", dict)
+    ]
+    return PatternColumn(
+        fits=_count(source, "fits"),
+        breaks=_count(source, "breaks"),
+        empty=_count(source, "empty"),
+        examples=examples,
+        condition=_get(source, "condition", str),
+        other=_others(source, "fits", "breaks", "empty", "examples", "condition"),
     )
 
 
@@ -656,13 +978,21 @@ def _key_seconds(body: dict[str, Any]) -> int | None:
     return seconds
 
 
+def _limit(body: dict[str, Any], name: str) -> int | None:
+    limits = _get(body, "limits", dict, {})
+    return _count(limits, name) if name in limits else None
+
+
 def info(answer: Answer) -> ServerInfo:
     body = _object(answer)
     return ServerInfo(
         version=_get(body, "version", str),
         schema_changes=_list_of(body, "schema_changes", str, []),
         key_seconds=_key_seconds(body),
-        other=_others(body, "version", "schema_changes", "idempotency"),
+        memory=_get(body, "memory", bool, False),
+        request_bytes=_limit(body, "request_bytes"),
+        load_bytes=_limit(body, "load_bytes"),
+        other=_others(body, "version", "schema_changes", "idempotency", "memory"),
     )
 
 
@@ -685,13 +1015,18 @@ def server_error(answer: Answer) -> tuple[str | None, ServerMessage | None]:
     An answer with a repeated name can say two things, so it is an error.
     """
     try:
-        error = _get(_object(answer), "error", dict)
-        message = _get(error, "message", str)
+        return error_of(_object(answer))
     except ProtocolError as wrong:
         # Without its mark, the error comes from a function of the program.
         if wrong.code == "repeated_name" or not wrong._is_inner:
             raise
         return None, None
+
+
+def error_of(body: dict[str, Any]) -> tuple[str | None, ServerMessage]:
+    """Reads the member ``error`` of an answer, or of a line of an export."""
+    error = _get(body, "error", dict)
+    message = _get(error, "message", str)
     code, hint = error.get("code"), error.get("hint")
     start, end, position = error.get("start"), error.get("end"), error.get("position")
     has_place = type(start) is int and type(end) is int and 0 <= start <= end

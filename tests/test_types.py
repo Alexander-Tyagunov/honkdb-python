@@ -52,7 +52,90 @@ BODIES: dict[str, Any] = {
     },
     "upload_file": {"committed": True, "change": 1},
     "backup": {"file": "x", "records": 1},
+    "remember": {
+        "committed": True,
+        "inserted_ids": [],
+        "notes": [{"id": "1", "version": 1, "changed": True}],
+    },
+    "forget": {"committed": True, "inserted_ids": []},
+    "recall": {
+        "notes": [
+            {
+                "id": "1",
+                "topic": "a",
+                "text": "b",
+                "by": "c",
+                "role": "read",
+                "version": 1,
+                "created": "x",
+                "updated": "x",
+                "about": "x",
+                "pinned": True,
+            }
+        ],
+        "more": 0,
+        "from_others": 0,
+    },
+    "try_pattern": {
+        "parts": [{"start": 0, "end": 1, "level": 0, "text": "x"}],
+        "values": [{"fits": False, "stops_at": 0}],
+        "column": {
+            "fits": 1,
+            "breaks": 1,
+            "empty": 0,
+            "examples": [{"id": "1", "value": "x", "cut": True, "fits": False, "stops_at": 0}],
+            "condition": "x",
+        },
+    },
+    "schema": {
+        "version": "x",
+        "zone": "x",
+        "history": {"days": 1},
+        "caller": {"name": "x", "role": "x", "database_role": "x", "can_remember": True},
+        "collections": [
+            {
+                "name": "x",
+                "access": "x",
+                "memory": True,
+                "is_filtered": False,
+                "count": 1,
+                "fields": [
+                    {
+                        "name": "x",
+                        "type": "x",
+                        "indexed": True,
+                        "required": True,
+                        "unique": True,
+                        "choices": ["x"],
+                        "default": "x",
+                        "default_expression": "x",
+                        "auto": "x",
+                    }
+                ],
+                "computed": [{"name": "x", "type": "x", "expression": "x"}],
+                "checks": [{"condition": "x", "message": "x"}],
+                "unique_together": [["x", "y"]],
+            }
+        ],
+    },
+    "load": {
+        "committed": True,
+        "change": 1,
+        "inserted": 1,
+        "updated": 0,
+        "deleted": 0,
+        "refs": {"t1": "1"},
+    },
+    "dry_run_load": {
+        "committed": False,
+        "dry_run": True,
+        "inserted": 1,
+        "updated": 0,
+        "deleted": 0,
+        "roles_changed": ["x"],
+    },
 }
+INSERT = [{"op": "insert", "collection": "orders", "ref": "t1", "record": {}}]
 ERROR = {
     "error": {"code": "busy", "message": "x", "hint": "x", "position": 1, "start": 0, "end": 1}
 }
@@ -64,8 +147,22 @@ CALLS: dict[str, Any] = {
     "history of a record": lambda c: c.history(collection="orders", id=1),
     "upload_file": lambda c: c.upload_file("orders", 1, "f", name="x", content=b"x"),
     "backup": lambda c: c.backup(),
+    "remember": lambda c: c.remember("a", "b"),
+    "forget": lambda c: c.forget(1, 1),
+    "recall": lambda c: c.recall(),
+    "try_pattern": lambda c: c.try_pattern("a", ["b"], collection="c", field="d"),
+    "schema": lambda c: c.schema(),
+    "load": lambda c: c.load(INSERT),
+    "dry_run_load": lambda c: c.dry_run_load(INSERT),
 }
-WRITES = {"write", "upload_file", "backup"}
+WRITES = {"write", "load", "upload_file", "backup", "remember", "forget"}
+
+
+def is_open(name: str, body: Any) -> bool:
+    """Is it unknown after this wrong answer if the server saved something?"""
+    if name in ("dry_run", "dry_run_load") and isinstance(body, dict):
+        return body.get("dry_run") is not True or body.get("committed") is not False
+    return name in WRITES
 
 
 def changed(value: Any) -> Iterator[Any]:
@@ -105,7 +202,7 @@ class Types(Attack):
                         self.assertNotIn("not readable", f"{error} {error.detail}", shown)
                         is_unknown = isinstance(error, lobsterdb.UnknownOutcomeError)
                         if status == 200:
-                            self.assertEqual(is_unknown, name in WRITES, shown)
+                            self.assertEqual(is_unknown, is_open(name, json.loads(text)), shown)
         self.assertGreater(count, 1000)
 
     @both

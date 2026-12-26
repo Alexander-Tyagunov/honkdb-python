@@ -12,10 +12,11 @@ import traceback
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from itertools import pairwise
-from typing import Any, Generic, TypeVar
+from typing import Any, Generic, Protocol, TypeVar
 
 from . import _clock, _fork
 from ._decode import check, request_id, server_error
+from ._export import MAX_TIME, ExportAnswer, Rows
 from ._http import CHECK_FAILED, Answer
 from ._model import (
     AuthError,
@@ -24,6 +25,7 @@ from ._model import (
     ConnectionFailed,
     Hidden,
     LobsterError,
+    NoteExistsError,
     ProtocolError,
     RecordChangedError,
     RequestError,
@@ -49,9 +51,9 @@ _NOT_SAVED = set(
     "invalid_request invalid_query invalid_input invalid_value unknown_name unauthorized forbidden "
     "not_allowed not_found record_not_found method_not_allowed request_timeout id_exists "
     "not_unique broken_link backup_running no_backup_dir cursor_expired key_reused record_changed "
-    "roles_can_use request_too_large wrong_host required check_failed query_too_large "
-    "query_timeout result_too_large write_too_large rate_limited busy disk_full same_name "
-    "owner_only name_retired too_many_renames".split()
+    "roles_can_use note_exists request_too_large wrong_host required check_failed "
+    "query_too_large query_timeout result_too_large write_too_large rate_limited busy disk_full "
+    "same_name owner_only name_retired too_many_renames".split()
 )
 # An earlier try with the same key saved the write. Without a key, it says nothing clear.
 SAVED = "saved_answer_unavailable"
@@ -89,6 +91,9 @@ def _refusal(request: Request[Any], answer: Answer) -> LobsterError:
             "nothing was saved. Roles of the database would see or write a new field, and a person "
             "decides that"
         )
+    elif (status, code) == (409, "note_exists"):
+        kind = NoteExistsError
+        detail = "nothing was saved. Read the note with recall before you replace it"
     elif status < 500:
         kind = RequestError
     elif status == 507:
@@ -103,6 +108,11 @@ def _refusal(request: Request[Any], answer: Answer) -> LobsterError:
     )
 
 
+def is_of_this_api(answer: Answer) -> bool:
+    """A code of another version of the API could have another meaning."""
+    return answer.headers.get(b"lobster-api-version") == b"1"
+
+
 def _says_not_saved(answer: Answer) -> bool:
     """Is it an error of LobsterDB that says that nothing was saved?
 
@@ -111,7 +121,7 @@ def _says_not_saved(answer: Answer) -> bool:
     anything.
     """
     code, _ = server_error(answer)
-    if code not in _NOT_SAVED or b"lobster-api-version" not in answer.headers:
+    if code not in _NOT_SAVED or not is_of_this_api(answer):
         return False
     is_refused = 400 <= answer.status < 500
     return is_refused or (answer.status, code) in ((503, "busy"), (507, "disk_full"))
@@ -144,6 +154,12 @@ class Wait:
     seconds: float
 
 
+class Closes(Protocol):
+    """A connection."""
+
+    def close(self) -> None: ...
+
+
 class Call(Generic[T]):
     """One operation with all its attempts. It decides if there is another one."""
 
@@ -152,6 +168,8 @@ class Call(Generic[T]):
     ) -> None:
         self.process, self.request = process, request
         usual = limits.file_timeout if request.is_file else limits.timeout
+        if request.is_export:
+            usual = MAX_TIME
         self.time_limit = usual if timeout is None else check_time(timeout)
         self._start = _clock.now()
         self.end_time = time.monotonic() + self.time_limit
@@ -164,6 +182,8 @@ class Call(Generic[T]):
         self._max_values = limits.max_values
         self._can_reuse = limits.reuse_connections
         self._value: T
+        # The connection of an export, which the program reads to its end.
+        self.kept: Closes | None = None
         # The error that this call decided on. Any other one comes from outside.
         self.verdict: LobsterError | None = None
         self._left: BaseException | None = None
@@ -201,6 +221,9 @@ class Call(Generic[T]):
         While a write is open, an error of this package from outside, such as one of another
         client, would say that nothing is saved. So the caller gets another error with this cause.
         """
+        if self.kept is not None:
+            # The rest of an answer is on it, so nobody can use it again.
+            self.kept.close()
         if stop is self._left:
             return stop
         stop = stop.with_traceback(None)
@@ -255,6 +278,8 @@ class Call(Generic[T]):
 
     def _answer(self, check: str, sink: Callable[[bytes], object] | None) -> Answer:
         request = self.request
+        if request.is_export:
+            return ExportAnswer(request.max_answer, self._max_values, check)
         answer = Answer(request.max_answer, self._max_values, check, sink, request.is_file)
         answer.end_time = self.end_time
         return answer
@@ -264,6 +289,10 @@ class Call(Generic[T]):
         for _ in check(answer):
             answer.check_time()
             yield
+
+    def has_key(self) -> bool:
+        """Did the server get a key with which it knows this write again?"""
+        return False
 
     def accept(self, answer: Answer) -> bool:
         """Reads the value of an answer that ``steps`` checked.
@@ -278,8 +307,18 @@ class Call(Generic[T]):
             # An answer with a repeated name raises here, also when the connection closes.
             code, _ = server_error(answer)
             return can_reuse and code is not None
+        if not self.has_key():
+            # The server repeats only the answer to a write with a key.
+            answer.headers.pop(b"lobster-replayed", None)
         self._value = self.request.decode(answer)
         return can_reuse
+
+    def keeps(self, answer: Answer, connection: Closes) -> bool:
+        """Does the program read more from the connection after this accepted answer?"""
+        if answer.status != 200 or not isinstance(self._value, Rows):
+            return False
+        self._value.call, self.kept = self, connection
+        return True
 
     def finish(self, answer: Answer) -> T | Wait:
         """Returns the value, or the time until the next attempt, or raises an error."""
@@ -326,6 +365,15 @@ class Call(Generic[T]):
                 raise self.end(error)
             self.needs_new = True
         return self._wait(error, None)
+
+    def stopped(self, source: BaseException) -> BaseException:
+        """Returns the error for a program that reads an export. There is no other attempt.
+
+        A second export would show another moment, so rows could be missing or come two times.
+        """
+        if isinstance(source, Exception) and not is_foreign(source):
+            source = self.copied() or self.end(self.known(source))
+        return self.leave(source)
 
     def unknown(self, error: LobsterError, more: str = "") -> UnknownOutcomeError:
         return UnknownOutcomeError(

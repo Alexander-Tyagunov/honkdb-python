@@ -43,5 +43,17 @@
 - `SavedAnswerUnavailableError` is a new error. The write is saved, but the server cannot show its answer. It comes only
   with `write_keys`.
 - The results have the members of an answer that the client does not read in `other`.
-- After `write`, `edit`, `upload_file` or `backup`, an error with a code that the client does not know is an
-  `UnknownOutcomeError`, with the code in `reason`.
+- After `write`, `edit`, `upload_file`, `backup`, `load`, `remember` or `forget`, an error with a code that the client
+  does not know is an `UnknownOutcomeError`, with the code in `reason`.
+- `remember`, `recall` and `forget` are for the memory for agents, which is a draft in LobsterDB. A note can have
+  `links` to other notes and a `Vector`. `write` and `dry_run` take the operations `remember`, `forget` and
+  `create_memory`, and their results have `notes`. `NoteExistsError` tells that another note has the same topic. `info`
+  tells in `memory` if the server can have one.
+- `try_pattern` explains a pattern, and tries it on texts and on the values of a field. It is a draft in LobsterDB.
+- `export` gives all rows of a query one after the other, without a limit for their number. The loop has a normal end
+  only when all rows came.
+- `load` and `dry_run_load` save many changes in one transaction, or check them. `create` makes a new collection in it,
+  and `Ref` is a link to a record of the same load. `info` tells `request_bytes` and `load_bytes`.
+- `schema` returns the collections, fields and rules that the token can see.
+- After `dry_run`, an answer that is not the one of a dry run is an `UnknownOutcomeError`, and not a `ProtocolError`.
+  Such a server can have saved the changes.

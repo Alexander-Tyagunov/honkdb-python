@@ -1,15 +1,15 @@
 # Compatibility
 
 The client is for version 1 of the HTTP API of LobsterDB. The tests use a server of the commit
-`f64fd026909e30c5711dd6b1e92c1af4191413b7594e523552e15187ab6cf766`, on macOS on a Mac with an Apple processor.
+`ee6c5cc0e9d56a5d81ddc4c42de4628958a6f6ae848610cf1bf7281753acd209`, on macOS on a Mac with an Apple processor.
 
 | Version | All tests with this code |
 | --- | --- |
-| Python 3.11.3 | pass |
-| Python 3.12.7 | pass |
-| Python 3.13.5 | pass |
-| Python 3.14.3 | pass |
-| Python 3.15.2 | pass |
+| Python 3.11.3 | not run yet |
+| Python 3.12.7 | not run yet |
+| Python 3.13.5 | not run yet |
+| Python 3.14.3 | not run yet |
+| Python 3.15.2 | not run yet |
 
 ## Not supported
 
@@ -22,6 +22,5 @@ The client is for version 1 of the HTTP API of LobsterDB. The tests use a server
   damaged request. The test prints how many it leaves out, and why.
 - Linux and Windows.
 - A server of another commit of LobsterDB. One without `Lobster-Request-Check` does not work, because the client refuses
-  its answers. One without `add_fields` refuses this operation and an upload with `expected`, saves nothing then, and
-  tells no hash of a file. One without the renames refuses them and saves nothing.
+  its answers.
 - Other implementations of Python, such as PyPy.
