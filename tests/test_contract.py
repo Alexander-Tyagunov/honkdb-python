@@ -424,7 +424,7 @@ class Contract(Attack):
                 method = found[1].upper()
             elif found := re.fullmatch(r"      x-read: (true|false)", line):
                 contract[method, path] = found[1] == "true"
-        self.assertEqual((sum(contract.values()), len(contract)), (12, 16))
+        self.assertEqual((sum(contract.values()), len(contract)), (14, 19))
         requests = {
             "query": _requests.query("things", None, None, None),
             "write": _requests.write(WRITE, None),

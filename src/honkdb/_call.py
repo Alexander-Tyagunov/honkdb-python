@@ -53,7 +53,7 @@ _NOT_SAVED = set(
     "not_unique broken_link backup_running no_backup_dir cursor_expired key_reused record_changed "
     "roles_can_use note_exists request_too_large wrong_host required check_failed "
     "query_too_large query_timeout result_too_large write_too_large rate_limited busy disk_full "
-    "same_name owner_only name_retired too_many_renames".split()
+    "same_name owner_only name_retired too_many_renames no_views".split()
 )
 # An earlier try with the same key saved the write. Without a key, it says nothing clear.
 SAVED = "saved_answer_unavailable"
