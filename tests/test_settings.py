@@ -17,8 +17,8 @@ import warnings
 from datetime import datetime
 from unittest import mock
 
-import lobsterdb
-from lobsterdb._settings import read_url
+import honkdb
+from honkdb._settings import read_url
 from support import MARKER, OK, WRITE, Attack, answer, both, is_of_package, is_query, silence
 
 
@@ -61,7 +61,7 @@ class Settings(Attack):
             b"http://127.0.0.1",
         ]:
             with self.subTest(url=url):
-                error = self.fails(lobsterdb.ConfigError, lambda url=url: kind(url, MARKER))
+                error = self.fails(honkdb.ConfigError, lambda url=url: kind(url, MARKER))
                 self.assertEqual(error.code, "invalid_url")
                 frames = [frame for frame, _ in traceback.walk_tb(error.__traceback__)]
                 held = [f.f_locals for f in frames if is_of_package(f.f_code.co_filename)]
@@ -79,7 +79,7 @@ class Settings(Attack):
         for token in tokens:
             with self.subTest(token=token):
                 action = lambda token=token: kind("http://127.0.0.1:1", token)  # noqa: E731
-                self.assertEqual(self.fails(lobsterdb.ConfigError, action).code, "invalid_token")
+                self.assertEqual(self.fails(honkdb.ConfigError, action).code, "invalid_token")
 
     @both
     def test_sdk_06_the_token_is_in_no_text_of_the_client(self, kind) -> None:
@@ -96,16 +96,16 @@ class Settings(Attack):
                 json.dumps(inner)
 
     def test_a_client_that_was_refused_can_be_shown_and_closed(self) -> None:
-        for kind in (lobsterdb.Client, lobsterdb.AsyncClient):
+        for kind in (honkdb.Client, honkdb.AsyncClient):
             for url, token in (("http://example.com", MARKER), ("http://127.0.0.1", "x")):
                 error = self.fails(
-                    lobsterdb.ConfigError, lambda k=kind, u=url, t=token: k(u, t)
+                    honkdb.ConfigError, lambda k=kind, u=url, t=token: k(u, t)
                 )
                 frames = [frame for frame, _ in traceback.walk_tb(error.__traceback__)]
                 found = [f.f_locals["self"] for f in frames if f.f_code.co_name == "__init__"]
                 [client] = [one for one in found if isinstance(one, kind)]
                 self.assertEqual((repr(client), vars(client)), (f"{kind.__name__}(None)", {}))
-                if kind is lobsterdb.Client:
+                if kind is honkdb.Client:
                     client.close()
                 else:
                     asyncio.run(client.close())
@@ -118,16 +118,16 @@ class Settings(Attack):
                         {"ca": "/dev/null"}]:
             with self.subTest(options=options):
                 self.fails(
-                    lobsterdb.ConfigError,
+                    honkdb.ConfigError,
                     lambda options=options: kind("http://127.0.0.1:1", MARKER, **options),
                 )
         self.fails(
-            lobsterdb.ConfigError, lambda: kind("https://127.0.0.1:1", MARKER, ca="/dev/null")
+            honkdb.ConfigError, lambda: kind("https://127.0.0.1:1", MARKER, ca="/dev/null")
         )
 
     def test_sdk_03_10_no_unsafe_option_or_function(self) -> None:
-        names = set(lobsterdb.__all__) | set(dir(lobsterdb.Client))
-        for kind in (lobsterdb.Client, lobsterdb.AsyncClient):
+        names = set(honkdb.__all__) | set(dir(honkdb.Client))
+        for kind in (honkdb.Client, honkdb.AsyncClient):
             names |= set(inspect.signature(kind).parameters)
         for name in names:
             for word in ("verify", "insecure", "escape", "quote", "literal", "context", "format"):
@@ -148,17 +148,17 @@ class Requests(Attack):
                 b"PUT /v1/file?collection=..%2Fv1%2Fwrite&id=7&field=a%26b%3Dc HTTP/1.1",
             )
             self.assertIn(
-                b"Lobster-File-Name: ..a%3Fc%3Dd%26id%3D9%23x%252e%2B%C3%A9.pdf", lines
+                b"Honk-File-Name: ..a%3Fc%3Dd%26id%3D9%23x%252e%2B%C3%A9.pdf", lines
             )
             self.assertIn(b"Content-Type: application/octet-stream", lines)
             for wrong in ["a/b", "a\\b", "C:a", "..", " . ", "", "a\r\nX: 1", "é" * 128]:
                 self.fails(
-                    lobsterdb.ConfigError,
+                    honkdb.ConfigError,
                     lambda wrong=wrong: client.upload_file("a", 1, "f", name=wrong, content=b""),
                 )
             for wrong in ["text", "a/b\r\nX: 1", "a/b; x=y", "é/b", 5]:
                 self.fails(
-                    lobsterdb.ConfigError,
+                    honkdb.ConfigError,
                     lambda wrong=wrong: client.upload_file(
                         "a", 1, "f", name="n", content=b"", media_type=wrong
                     ),
@@ -166,13 +166,13 @@ class Requests(Attack):
             for wrong in ["a\r\nX: 1", "a\nb", "\0", "\x7f", "\x85", "", "\ud800", None, 5]:
                 with self.subTest(name=wrong):
                     error = self.fails(
-                        lobsterdb.ConfigError,
+                        honkdb.ConfigError,
                         lambda wrong=wrong: client.download_file("things", 1, wrong),
                     )
                     self.assertNotIn(repr(wrong), str(error))
             for wrong in [0, -1, 2**63, True, "1", 1.0]:
                 self.fails(
-                    lobsterdb.ConfigError,
+                    honkdb.ConfigError,
                     lambda wrong=wrong: client.download_file("things", wrong, "scan"),
                 )
             self.assertEqual(len(server.requests), 1)
@@ -186,11 +186,11 @@ class Requests(Attack):
             for value in ["x" * (4 << 20), float("nan"), object(), b"PRIVATE", "\ud800", loop,
                           datetime(2026, 1, 1)]:
                 change = {"op": "insert", "collection": "a", "record": {"f": value}}
-                error = self.fails(lobsterdb.ConfigError, lambda c=change: client.write([c]))
+                error = self.fails(honkdb.ConfigError, lambda c=change: client.write([c]))
                 self.assertNotIn("PRIVATE", str(error))
             large = b"x" * ((25 << 20) + 1)
             self.fails(
-                lobsterdb.ConfigError,
+                honkdb.ConfigError,
                 lambda: client.upload_file("a", 1, "f", name="n", content=large),
             )
             self.assertEqual(server.connections, 0)
@@ -226,7 +226,7 @@ class Requests(Attack):
             self.assertNotIn("localhost", asked)
             # The spy does see the question for another name.
             with kind("https://example.com", MARKER, retries=0) as client:
-                self.fails(lobsterdb.ConnectionFailed, lambda: client.query("things"))
+                self.fails(honkdb.ConnectionFailed, lambda: client.query("things"))
             self.assertIn("example.com", asked)
         self.assertEqual(len(server.requests), 1)
         self.assertIn(f"\r\nHost: 127.0.0.1:{server.port}\r\n".encode(), server.requests[0])
@@ -242,12 +242,12 @@ class Requests(Attack):
             server.close()
             # The connection from before, and then new ones.
             for _ in range(2):
-                self.fails(lobsterdb.ConnectionFailed, lambda: client.query("things"))
+                self.fails(honkdb.ConnectionFailed, lambda: client.query("things"))
         self.assertEqual((len(server.requests), server.connections), (2, 1))
         for start in (url, f"https://localhost:{server.port}"):
             with kind(start, MARKER) as client:
-                self.fails(lobsterdb.ConnectionFailed, client.describe)
-                self.fails(lobsterdb.ConnectionFailed, lambda c=client: c.write(WRITE))
+                self.fails(honkdb.ConnectionFailed, client.describe)
+                self.fails(honkdb.ConnectionFailed, lambda c=client: c.write(WRITE))
                 self.assertFalse(client.health())
         self.assertEqual(other.connections, 0)
         with kind(f"http://[::1]:{server.port}", MARKER) as client:
@@ -272,7 +272,7 @@ class Requests(Attack):
         with kind(server.url, MARKER) as client:
             for record in ({1: "a", "1": "b"}, {None: "a"}, {"j": [{True: "a", "true": "b"}]}):
                 change = {"op": "insert", "collection": "a", "record": record}
-                self.fails(lobsterdb.ConfigError, lambda c=change: client.write([c]))
+                self.fails(honkdb.ConfigError, lambda c=change: client.write([c]))
         self.assertEqual(server.connections, 0)
 
     @both
@@ -290,7 +290,7 @@ class Requests(Attack):
                 warnings.simplefilter("always")
                 with mock.patch.dict(os.environ, {"PYTHONASYNCIODEBUG": "1"}):
                     with kind(server.url, MARKER, retries=0) as client:
-                        self.fails(lobsterdb.LobsterError, lambda: client.query("PRIVATE"))
+                        self.fails(honkdb.HonkError, lambda: client.query("PRIVATE"))
                 logging.getLogger("asyncio").debug("a line of the test")
                 warnings.warn("a warning of the test", stacklevel=1)
         finally:
@@ -311,7 +311,7 @@ class Requests(Attack):
                 if is_enabled:
                     kind("http://127.0.0.1:1", MARKER).close()
                     continue
-                with self.assertRaises(lobsterdb.ConfigError) as found:
+                with self.assertRaises(honkdb.ConfigError) as found:
                     kind("http://127.0.0.1:1", MARKER)
                 self.assertEqual(found.exception.code, "free_threaded")
 

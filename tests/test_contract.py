@@ -1,4 +1,4 @@
-"""Answers and requests as in the HTTP API of LobsterDB. They need no real server."""
+"""Answers and requests as in the HTTP API of HonkDB. They need no real server."""
 
 from __future__ import annotations
 
@@ -11,9 +11,9 @@ import unittest
 from decimal import Decimal
 from pathlib import Path
 
-import lobsterdb
+import honkdb
 import programs
-from lobsterdb import Param, _call, _requests
+from honkdb import Param, _call, _requests
 from support import MARKER, REQUEST_ID, WRITE, Attack, answer, both, result
 
 STATS = {"rows": 1, "truncated": False}
@@ -59,7 +59,7 @@ class Contract(Attack):
                 body = {"columns": ["a"], "types": [name], "rows": [[value]], "stats": STATS}
                 with self.subTest(name, value=value):
                     with kind(self.false(answer(body)).url, MARKER) as client:
-                        self.fails(lobsterdb.ProtocolError, lambda c=client: c.query("things"))
+                        self.fails(honkdb.ProtocolError, lambda c=client: c.query("things"))
 
     @both
     def test_values_go_into_params_and_never_into_the_text(self, kind) -> None:
@@ -128,7 +128,7 @@ class Contract(Attack):
             ]:
                 with self.subTest(wrong=wrong):
                     error = self.fails(
-                        lobsterdb.ConfigError, lambda wrong=wrong: client.query("things", wrong)
+                        honkdb.ConfigError, lambda wrong=wrong: client.query("things", wrong)
                     )
                     self.assertNotIn("PRIVATE", str(error))
             self.assertEqual(len(server.requests), 1)
@@ -137,24 +137,24 @@ class Contract(Attack):
     @both
     def test_errors_have_the_code_of_the_server(self, kind) -> None:
         cases = {
-            (400, "unknown_name"): lobsterdb.RequestError,
-            (401, "unauthorized"): lobsterdb.AuthError,
-            (403, "not_allowed"): lobsterdb.AuthError,
-            (404, "record_not_found"): lobsterdb.RequestError,
-            (408, "request_timeout"): lobsterdb.RequestTimeout,
-            (409, "not_unique"): lobsterdb.RequestError,
-            (413, "request_too_large"): lobsterdb.RequestError,
-            (421, "wrong_host"): lobsterdb.RequestError,
-            (422, "check_failed"): lobsterdb.RequestError,
-            (429, "rate_limited"): lobsterdb.BusyError,
-            (503, "busy"): lobsterdb.BusyError,
-            (507, "disk_full"): lobsterdb.ServerError,
+            (400, "unknown_name"): honkdb.RequestError,
+            (401, "unauthorized"): honkdb.AuthError,
+            (403, "not_allowed"): honkdb.AuthError,
+            (404, "record_not_found"): honkdb.RequestError,
+            (408, "request_timeout"): honkdb.RequestTimeout,
+            (409, "not_unique"): honkdb.RequestError,
+            (413, "request_too_large"): honkdb.RequestError,
+            (421, "wrong_host"): honkdb.RequestError,
+            (422, "check_failed"): honkdb.RequestError,
+            (429, "rate_limited"): honkdb.BusyError,
+            (503, "busy"): honkdb.BusyError,
+            (507, "disk_full"): honkdb.ServerError,
         }
         for (status, code), expected in cases.items():
             body = {"error": {"code": code, "message": "PRIVATE", "position": 2}}
             server = self.false(answer(body, status, "Retry-After: 0"))
             # A proxy between them can answer without a word from the server.
-            proxy = self.false(answer(body, status, "Retry-After: 0", is_lobster=False))
+            proxy = self.false(answer(body, status, "Retry-After: 0", is_honk=False))
             other = self.false(answer({"error": {"message": "x"}}, status))
             with self.subTest(status=status), kind(server.url, MARKER, retries=1) as client:
                 error = self.fails(expected, lambda c=client: c.write(WRITE))
@@ -167,19 +167,19 @@ class Contract(Attack):
                 self.assertEqual(len(server.requests), 3 if status in (429, 503) else 2)
             for wrong in (proxy, other):
                 with kind(wrong.url, MARKER) as client:
-                    self.fails(lobsterdb.UnknownOutcomeError, lambda c=client: c.write(WRITE))
+                    self.fails(honkdb.UnknownOutcomeError, lambda c=client: c.write(WRITE))
                 self.assertEqual(len(wrong.requests), 1)
         body = {"error": {"code": "PRIVATE text", "message": "x"}}
-        server = self.false(answer(body, 500, "Lobster-Request-Id: PRIVATE", is_lobster=False))
+        server = self.false(answer(body, 500, "Honk-Request-Id: PRIVATE", is_honk=False))
         with kind(server.url, MARKER) as client:
-            error = self.fails(lobsterdb.ServerError, lambda: client.query("things"))
+            error = self.fails(honkdb.ServerError, lambda: client.query("things"))
             self.assertEqual((error.code, error.request_id), ("internal", None))
 
     @both
     def test_a_write_that_another_request_still_does(self, kind) -> None:
         server = self.false(answer({"error": {"code": "in_progress", "message": "x"}}, 409))
         with kind(server.url, MARKER) as client:
-            self.fails(lobsterdb.UnknownOutcomeError, lambda: client.write(WRITE))
+            self.fails(honkdb.UnknownOutcomeError, lambda: client.write(WRITE))
         self.assertEqual(len(server.requests), 1)
 
     @both
@@ -207,7 +207,7 @@ class Contract(Attack):
         for name, (call, count) in calls.items():
             server = self.false(answer(busy, 503, "Retry-After: 0"))
             with self.subTest(name), kind(server.url, MARKER, retries=2) as client:
-                self.fails(lobsterdb.BusyError, lambda c=client, call=call: call(c))
+                self.fails(honkdb.BusyError, lambda c=client, call=call: call(c))
                 self.assertEqual(len(server.requests), count)
 
     @both
@@ -238,24 +238,24 @@ class Contract(Attack):
         def server(data: bytes) -> str:
             return self.false(lambda one, _: info if one.startswith(b"GET ") else data).url
 
-        repeated = server(answer(body, 200, "Lobster-Replayed: yes"))
+        repeated = server(answer(body, 200, "Honk-Replayed: yes"))
         with kind(repeated, MARKER, write_keys=True) as client:
             got = client.write(WRITE)
         self.assertIs(got.replayed, True)
         # The server cannot know a write without a key again, so nobody believes this header.
         with kind(repeated, MARKER) as client:
-            self.fails(lobsterdb.UnknownOutcomeError, lambda: client.write(WRITE))
+            self.fails(honkdb.UnknownOutcomeError, lambda: client.write(WRITE))
         self.assertEqual(got.inserted_ids, [7, None, 9])
         self.assertEqual((got.defaults, got.defaults_complete), ([], False))
-        for headers in ([], ["Lobster-Replayed: no"]):
+        for headers in ([], ["Honk-Replayed: no"]):
             with kind(self.false(answer(body, 200, *headers)).url, MARKER) as client:
-                self.fails(lobsterdb.UnknownOutcomeError, lambda c=client: c.write(WRITE))
+                self.fails(honkdb.UnknownOutcomeError, lambda c=client: c.write(WRITE))
         # In a repeated answer, only the text "0" means that there is no id.
         for wrong in ("00", "-0", "07", 0, None, ""):
-            data = answer(body | {"inserted_ids": [wrong]}, 200, "Lobster-Replayed: yes")
+            data = answer(body | {"inserted_ids": [wrong]}, 200, "Honk-Replayed: yes")
             with kind(server(data), MARKER, write_keys=True) as client:
-                self.fails(lobsterdb.UnknownOutcomeError, lambda c=client: c.write(WRITE))
-        plain = answer({"committed": True, "inserted_ids": ["7"]}, 200, "Lobster-Replayed: yes")
+                self.fails(honkdb.UnknownOutcomeError, lambda c=client: c.write(WRITE))
+        plain = answer({"committed": True, "inserted_ids": ["7"]}, 200, "Honk-Replayed: yes")
         with kind(server(plain), MARKER) as client:
             self.assertIs(client.write(WRITE).replayed, False)
 
@@ -263,12 +263,12 @@ class Contract(Attack):
     def test_a_code_of_another_version_of_the_api(self, kind) -> None:
         good = answer({"error": {"code": "not_unique", "message": "x"}}, 409)
         for value in (b"2", b"", b"1, 1", b"10"):
-            other = good.replace(b"Lobster-Api-Version: 1", b"Lobster-Api-Version: " + value)
+            other = good.replace(b"Honk-Api-Version: 1", b"Honk-Api-Version: " + value)
             self.assertNotEqual(other, good)
             with kind(self.false(other).url, MARKER) as client:
-                self.fails(lobsterdb.UnknownOutcomeError, lambda c=client: c.write(WRITE))
+                self.fails(honkdb.UnknownOutcomeError, lambda c=client: c.write(WRITE))
         with kind(self.false(good).url, MARKER) as client:
-            self.fails(lobsterdb.RequestError, lambda: client.write(WRITE))
+            self.fails(honkdb.RequestError, lambda: client.write(WRITE))
 
     @both
     def test_defaults_can_leave_out_a_record(self, kind) -> None:
@@ -311,7 +311,7 @@ class Contract(Attack):
                         self.assertEqual(entry[name], expected)
                         continue
                     is_write = body is saved
-                    error = lobsterdb.UnknownOutcomeError if is_write else lobsterdb.ProtocolError
+                    error = honkdb.UnknownOutcomeError if is_write else honkdb.ProtocolError
                     self.fails(error, lambda c=client, call=call: call(c))
 
     @both
@@ -321,7 +321,7 @@ class Contract(Attack):
             self.assertEqual(client.query("x").rows, [[0, 0, -1]])
         for wrong in ("01", "-1", "+1", "", 1):
             with kind(self.false(answer(result([[wrong]], "link a"))).url, MARKER) as client:
-                self.fails(lobsterdb.ProtocolError, lambda c=client: c.query("x"))
+                self.fails(honkdb.ProtocolError, lambda c=client: c.query("x"))
 
     @both
     def test_an_id_in_a_request_has_no_sign_and_no_zeros_before_it(self, kind) -> None:
@@ -337,14 +337,14 @@ class Contract(Attack):
         largest = (1 << 63) - 1
         with kind(server.url, MARKER) as client:
             for wrong in ("01", "+1", "-1", "-0", "00", " 1", "1\n", "", "x", "\u0661"):
-                self.fails(lobsterdb.ConfigError, lambda v=wrong: self.param(client, v))
+                self.fails(honkdb.ConfigError, lambda v=wrong: self.param(client, v))
                 for change in changes(wrong):
-                    self.fails(lobsterdb.ConfigError, lambda c=change: client.write([c]))
-                    self.fails(lobsterdb.ConfigError, lambda c=change: client.dry_run([c]))
+                    self.fails(honkdb.ConfigError, lambda c=change: client.write([c]))
+                    self.fails(honkdb.ConfigError, lambda c=change: client.dry_run([c]))
             for wrong in (-1, 1.0, True, largest + 1, str(largest + 1)):
-                self.fails(lobsterdb.ConfigError, lambda v=wrong: self.param(client, v))
+                self.fails(honkdb.ConfigError, lambda v=wrong: self.param(client, v))
                 for change in changes(wrong):
-                    self.fails(lobsterdb.ConfigError, lambda c=change: client.write([c]))
+                    self.fails(honkdb.ConfigError, lambda c=change: client.write([c]))
             self.assertEqual(server.requests, [])
             for good in (0, "0", 1, "1", largest, str(largest)):
                 for change in changes(good):
@@ -364,7 +364,7 @@ class Contract(Attack):
         return json.loads(server.requests.pop().partition(b"\r\n\r\n")[2])
 
     def param(self, client: Any, value: object) -> None:
-        client.query("a | where l = $x", {"x": lobsterdb.Param("link a", value)})
+        client.query("a | where l = $x", {"x": honkdb.Param("link a", value)})
 
     @both
     def test_records_have_the_types_next_to_them(self, kind) -> None:
@@ -384,7 +384,7 @@ class Contract(Attack):
         for body, call in calls:
             with kind(self.false(answer(body | {"types": types})).url, MARKER) as client:
                 got = call(client)
-            if isinstance(got, lobsterdb.HistoryPage):
+            if isinstance(got, honkdb.HistoryPage):
                 self.assertNotIn("24.50", repr(got))
                 self.assertEqual(got.types, types)
                 self.assertEqual(got.entries, [change | {"before": new}])
@@ -394,11 +394,11 @@ class Contract(Attack):
             # Without types, a client cannot know them.
             with kind(self.false(answer(body)).url, MARKER) as client:
                 got = call(client)
-                got = got.entries if isinstance(got, lobsterdb.HistoryPage) else got
+                got = got.entries if isinstance(got, honkdb.HistoryPage) else got
                 self.assertEqual(got[0]["before"], old)
         for wrong in [{"orders": {"total": "int"}}, {"orders": 1}, {"orders": {"n": 1}}, []]:
             with kind(self.false(answer(dry | {"types": wrong})).url, MARKER) as client:
-                self.fails(lobsterdb.ProtocolError, lambda c=client: c.dry_run(WRITE))
+                self.fails(honkdb.ProtocolError, lambda c=client: c.dry_run(WRITE))
 
     def test_the_client_knows_each_code_of_the_contract(self) -> None:
         source = (programs.PACKAGE / "conformance/openapi.yaml").read_text()
@@ -483,7 +483,7 @@ class Contract(Attack):
             "load": ["/v1/load"],
         }
         has = set(itertools.chain(*calls.values()))
-        for kind in (lobsterdb.Client, lobsterdb.AsyncClient):
+        for kind in (honkdb.Client, honkdb.AsyncClient):
             for name in calls:
                 self.assertTrue(name == "insert" or callable(getattr(kind, name)), name)
         # The list can be older than this client, so it says "later" for the newest calls.

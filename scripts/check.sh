@@ -1,18 +1,18 @@
 #!/bin/sh
-# Runs all checks of this repository. Give it the program lobster:
+# Runs all checks of this repository. Give it the program honk:
 #
-#   sh scripts/check.sh ../LobsterDB/target/release/lobster
+#   sh scripts/check.sh ../HonkDB/target/release/honk
 #
 # The variable PYTHON can name another Python. The script installs nothing and downloads nothing. A
 # tool that is missing is a failure, and the other checks still run.
 set -u
 
 if [ $# -ne 1 ] || [ ! -x "$1" ]; then
-  echo "Use: sh scripts/check.sh <the program lobster>" >&2
+  echo "Use: sh scripts/check.sh <the program honk>" >&2
   exit 2
 fi
-LOBSTER_BIN=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
-export LOBSTER_BIN PYTHONDONTWRITEBYTECODE=1
+HONK_BIN=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
+export HONK_BIN PYTHONDONTWRITEBYTECODE=1
 PYTHON=${PYTHON:-python3}
 cd "$(dirname "$0")/.." || exit 2
 failed=""

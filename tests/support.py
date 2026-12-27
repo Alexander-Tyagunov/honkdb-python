@@ -17,17 +17,17 @@ from typing import Any
 
 import programs
 
-import lobsterdb
-from lobsterdb._http import Answer
-from lobsterdb._model import Hidden
-from lobsterdb._requests import Request
+import honkdb
+from honkdb._http import Answer
+from honkdb._model import Hidden
+from honkdb._requests import Request
 
 # It looks like a token, so that a test finds it in a text. No server knows it.
-MARKER = "lob_" + "marker" * 8
+MARKER = "hnk_" + "marker" * 8
 
 
 class RealServer:
-    """``lobster serve`` with an empty database, or with the shop when ``content`` is "demo"."""
+    """``honk serve`` with an empty database, or with the shop when ``content`` is "demo"."""
 
     def __init__(
         self,
@@ -36,9 +36,9 @@ class RealServer:
         listen: str = "127.0.0.1:0",
         content: str = "new",
     ) -> None:
-        self._folder = tempfile.TemporaryDirectory(prefix="lobster-sdk-")
+        self._folder = tempfile.TemporaryDirectory(prefix="honk-sdk-")
         self.folder = Path(self._folder.name)
-        self.db = self.folder / "shop.lobster"
+        self.db = self.folder / "shop.honk"
         self.command(content, self.db)
         self.token = self.add_token("admin", "admin")
         if tls:
@@ -49,7 +49,7 @@ class RealServer:
 
     def _start(self, listen: str) -> None:
         self._process = programs.start(
-            *("lobster", "serve", self.db, "--listen", listen, *self._arguments),
+            *("honk", "serve", self.db, "--listen", listen, *self._arguments),
             stderr=programs.PIPE,
         )
         assert self._process.stderr
@@ -69,7 +69,7 @@ class RealServer:
         self._start(f"127.0.0.1:{self.port}")
 
     def command(self, *arguments: object) -> str:
-        return programs.run("lobster", *arguments)
+        return programs.run("honk", *arguments)
 
     def add_token(self, name: str, role: str) -> str:
         return self.command("token", "add", self.db, name, "--role", role, "--days", "1")
@@ -90,13 +90,13 @@ def with_check(data: bytes, value: bytes) -> bytes:
     start = re.search(rb"HTTP/1\.1 [2-9][0-9]{2}[^\r\n]*\r\n", data)
     if not start:
         return data
-    line = b"Lobster-Request-Check: " + value + b"\r\n"
+    line = b"Honk-Request-Check: " + value + b"\r\n"
     return data[: start.end()] + line + data[start.end() :]
 
 
 def check_of(request: bytes) -> bytes:
     """The random value of a request."""
-    [value] = re.findall(rb"\r\nLobster-Request-Check: ([0-9a-f]{32})\r\n", request)
+    [value] = re.findall(rb"\r\nHonk-Request-Check: ([0-9a-f]{32})\r\n", request)
     return value
 
 
@@ -201,12 +201,12 @@ def answer(
     status: int = 200,
     *headers: str,
     kind: str = "application/json",
-    is_lobster: bool = True,
+    is_honk: bool = True,
 ) -> bytes:
     data = body if isinstance(body, bytes) else json.dumps(body).encode()
     lines = [f"HTTP/1.1 {status} X", f"Content-Type: {kind}", f"Content-Length: {len(data)}"]
-    if is_lobster:
-        lines += ["Lobster-Api-Version: 1", f"Lobster-Request-Id: {REQUEST_ID}"]
+    if is_honk:
+        lines += ["Honk-Api-Version: 1", f"Honk-Request-Id: {REQUEST_ID}"]
     return "\r\n".join([*lines, *headers, "", ""]).encode() + data
 
 
@@ -258,7 +258,7 @@ class Blocking:
     """Gives the async client the methods of the sync one, so that one test covers both."""
 
     def __init__(self, *arguments: Any, **options: Any) -> None:
-        self.inner = lobsterdb.AsyncClient(*arguments, **options)
+        self.inner = honkdb.AsyncClient(*arguments, **options)
         self._loop = asyncio.new_event_loop()
 
     def __getattr__(self, name: str) -> Any:
@@ -292,10 +292,10 @@ def idle_of(client: Any) -> list[Any]:
 
 def is_of_package(file: str) -> bool:
     """Is it a file of the package? The folder of the repository can have a similar name."""
-    return Path(file).parent.name == "lobsterdb"
+    return Path(file).parent.name == "honkdb"
 
 
-CLIENTS: dict[str, Any] = {"sync": lobsterdb.Client, "async": Blocking}
+CLIENTS: dict[str, Any] = {"sync": honkdb.Client, "async": Blocking}
 
 
 def both(test: Callable[..., None]) -> Callable[..., None]:
@@ -366,7 +366,7 @@ class Attack(unittest.TestCase):
         self.addCleanup(server.close)
         return server
 
-    def fails(self, kind, action) -> lobsterdb.LobsterError:
+    def fails(self, kind, action) -> honkdb.HonkError:
         # ``assertRaises`` removes the traceback, and the next check needs it.
         try:
             action()
@@ -393,7 +393,7 @@ class Attack(unittest.TestCase):
                 continue
             # Not an answer, a request or a socket. ``Hidden`` has only the text of the server.
             if isinstance(value, Hidden):
-                self.assertIsInstance(value.reveal(), lobsterdb.ServerMessage | None)
+                self.assertIsInstance(value.reveal(), honkdb.ServerMessage | None)
             else:
                 self.assertIsInstance(value, str | int | None)
         shown = [str(error), repr(error), repr(vars(error)), self.variables_of(error)]

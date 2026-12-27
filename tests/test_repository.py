@@ -17,7 +17,7 @@ SECRETS = re.compile(
     "|".join(
         (
             # Not a sample that has only one character, such as the wrong token of the cases.
-            "lob" + r"_(?!([0-9a-f])\1+\b)[0-9a-f]{16}",
+            "hnk" + r"_(?!([0-9a-f])\1+\b)[0-9a-f]{16}",
             "BEGIN" + r" [A-Z ]*PRIVATE KEY",
             "gh" + r"[pousr]_[A-Za-z0-9]{20}",
             "github" + r"_pat_\w{20}",
@@ -53,7 +53,7 @@ def anchors(text: str) -> set[str]:
 class Repository(unittest.TestCase):
     def test_no_secret_and_no_private_place(self) -> None:
         end = "0123456789" * 4
-        for secret in ("lob_", "ghp_", "github_pat_", "pypi-", "npm_", "AKIA", "sk-"):
+        for secret in ("hnk_", "ghp_", "github_pat_", "pypi-", "npm_", "AKIA", "sk-"):
             self.assertRegex(secret + end, SECRETS)
         self.assertRegex("-----BEGIN EC " + "PRIVATE KEY", SECRETS)
         self.assertRegex("https://a:b" + "@github.com", SECRETS)
@@ -86,7 +86,7 @@ class Repository(unittest.TestCase):
     def test_each_link_to_a_file_has_its_target(self) -> None:
         count = 0
         for path in files():
-            # The links of the copied file are for the folders of LobsterDB.
+            # The links of the copied file are for the folders of HonkDB.
             if path.suffix != ".md" or CONTRACT in path.parents:
                 continue
             for link in LINK.findall(path.read_text("utf-8")):
@@ -100,9 +100,9 @@ class Repository(unittest.TestCase):
                 count += 1
         self.assertGreater(count, 5)
 
-    def test_the_contract_is_the_one_of_lobsterdb(self) -> None:
+    def test_the_contract_is_the_one_of_honkdb(self) -> None:
         first, *lines = (CONTRACT / "SOURCE").read_text().splitlines()
-        self.assertRegex(first, r"^# LobsterDB commit [0-9a-f]{40,64}$")
+        self.assertRegex(first, r"^# HonkDB commit [0-9a-f]{40,64}$")
         self.assertIn(first.split()[-1], (programs.PACKAGE / "COMPATIBILITY.md").read_text())
         wanted = {name: digest for digest, name in (line.split("  ") for line in lines)}
         found = {

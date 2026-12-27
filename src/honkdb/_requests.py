@@ -93,16 +93,16 @@ class Request(Generic[T]):
         lines = [
             f"{self.method} {self.target} HTTP/1.1",
             f"Host: {authority}",
-            "User-Agent: lobsterdb-python",
+            "User-Agent: honkdb-python",
             "Accept-Encoding: identity",
-            f"Lobster-Request-Check: {check}",
+            f"Honk-Request-Check: {check}",
         ]
         if self.body is not None:
             lines += [f"Content-Type: {self.content_type}", f"Content-Length: {len(self.body)}"]
         if self.file_name is not None:
-            lines.append(f"Lobster-File-Name: {self.file_name}")
+            lines.append(f"Honk-File-Name: {self.file_name}")
         if self.expected_file is not None:
-            lines.append(f"Lobster-File-Expected: {self.expected_file}")
+            lines.append(f"Honk-File-Expected: {self.expected_file}")
         return ("\r\n".join(lines) + "\r\n").encode("ascii")
 
 
@@ -163,7 +163,7 @@ def _params(operation: str, params: Mapping[str, Any]) -> dict[str, Any]:
             # The value stays out of the text. The name is from the program, not from its user.
             raise ConfigError(
                 operation=operation,
-                detail=f"the value of ${name} has no type of LobsterDB. A datetime needs a time "
+                detail=f"the value of ${name} has no type of HonkDB. A datetime needs a time "
                 "zone, a number must be finite, a link has no sign and no zeros before it, and a "
                 "list has no lists in it",
             )

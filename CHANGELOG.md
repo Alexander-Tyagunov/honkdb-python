@@ -21,13 +21,13 @@
 - An answer with too many values, lists and objects, or bytes for the client has the code `answer_too_large`, and the
   text names the limit and what helps. Before, the code was `too_many_values` or `invalid_answer`. After a write, it is
   the `reason` of the `UnknownOutcomeError`.
-- An answer can have 131 levels of lists and objects, which is the most that LobsterDB sends. Before, the client
+- An answer can have 131 levels of lists and objects, which is the most that HonkDB sends. Before, the client
   refused an answer with a very deep value in a `json` field.
 - The check of an answer before the parser needs time and memory that grow evenly with the size of the answer, for any
   bytes. The time limit of the call also ends this check, and `AsyncClient` does other work between its steps.
-- A whole number in an answer can have 1,000 digits, as in LobsterDB.
+- A whole number in an answer can have 1,000 digits, as in HonkDB.
 - The client reads the code and the message of an error only when the answer has at most 256 KiB. The errors of
-  LobsterDB are much shorter.
+  HonkDB are much shorter.
 - `write` and `dry_run` take the operation `add_fields`. The results have `added_fields` and `second_links`, and a dry
   run tells which roles of the database could use a new field. `RolesCanUseError` is the error when a person must decide
   about them. The client refuses an empty `fill`, a `None` in it and an empty list of `fields`.
@@ -45,11 +45,11 @@
 - The results have the members of an answer that the client does not read in `other`.
 - After `write`, `edit`, `upload_file`, `backup`, `load`, `remember` or `forget`, an error with a code that the client
   does not know is an `UnknownOutcomeError`, with the code in `reason`.
-- `remember`, `recall` and `forget` are for the memory for agents, which is a draft in LobsterDB. A note can have
+- `remember`, `recall` and `forget` are for the memory for agents, which is a draft in HonkDB. A note can have
   `links` to other notes and a `Vector`. `write` and `dry_run` take the operations `remember`, `forget` and
   `create_memory`, and their results have `notes`. `NoteExistsError` tells that another note has the same topic. `info`
   tells in `memory` if the server can have one.
-- `try_pattern` explains a pattern, and tries it on texts and on the values of a field. It is a draft in LobsterDB.
+- `try_pattern` explains a pattern, and tries it on texts and on the values of a field. It is a draft in HonkDB.
 - `export` gives all rows of a query one after the other, without a limit for their number. The loop has a normal end
   only when all rows came.
 - `load` and `dry_run_load` save many changes in one transaction, or check them. `create` makes a new collection in it,

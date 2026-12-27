@@ -5,7 +5,7 @@ from __future__ import annotations
 import copy
 import unittest
 
-import lobsterdb
+import honkdb
 from support import MARKER, Attack, RealServer, answer, both
 
 FIELD = {"name": "status", "type": "choice", "indexed": True, "required": True, "unique": False}
@@ -42,7 +42,7 @@ def without(place: tuple, name: str) -> dict:
 
 
 class Schema(Attack):
-    def ask(self, kind, body: object) -> lobsterdb.Schema:
+    def ask(self, kind, body: object) -> honkdb.Schema:
         server = self.false(answer(body))
         with kind(server.url, MARKER) as client:
             found = client.schema()
@@ -96,7 +96,7 @@ class Schema(Attack):
         for place, name in needed:
             with self.subTest(place=place, name=name):
                 self.fails(
-                    lobsterdb.ProtocolError, lambda p=place, n=name: self.ask(kind, without(p, n))
+                    honkdb.ProtocolError, lambda p=place, n=name: self.ask(kind, without(p, n))
                 )
 
     @both
@@ -111,7 +111,7 @@ class Schema(Attack):
             {"memory": None},
         ):
             body = SCHEMA | {"collections": [COLLECTION | change]}
-            self.fails(lobsterdb.ProtocolError, lambda b=body: self.ask(kind, b))
+            self.fails(honkdb.ProtocolError, lambda b=body: self.ask(kind, b))
         found = self.ask(kind, SCHEMA | {"later": 1, "collections": [PLAIN | {"new": "a"}]})
         self.assertEqual((found.other, found.collections[0].other), ({"later": 1}, {"new": "a"}))
 
@@ -124,7 +124,7 @@ class Schema(Attack):
         found = self.ask(kind, body % b"")
         self.assertEqual(found.collections[0].fields[0].default, {"a": 1.5})
         error = self.fails(
-            lobsterdb.ProtocolError, lambda: self.ask(kind, body % b',"auto":"a","auto":"b"')
+            honkdb.ProtocolError, lambda: self.ask(kind, body % b',"auto":"a","auto":"b"')
         )
         self.assertEqual(error.code, "repeated_name")
 

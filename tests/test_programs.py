@@ -37,7 +37,7 @@ class Programs(unittest.TestCase):
         self.assertLessEqual(found, allowed)
 
     def test_only_the_programs_of_the_list(self) -> None:
-        self.assertEqual(set(programs.PROGRAMS), {"lobster", "openssl", "python"})
+        self.assertEqual(set(programs.PROGRAMS), {"honk", "openssl", "python"})
         self.assertTrue(all(path.is_absolute() for path in programs.PROGRAMS.values()))
         with self.assertRaises(KeyError):
             programs.start("curl")
@@ -68,7 +68,7 @@ time.sleep(60)
         folders = ("src", "tests", "examples", "scripts")
         files = [file for name in folders for file in (programs.PACKAGE / name).rglob("*.py")]
         self.assertEqual([file for file in files if STARTS.search(file.read_text())], [own])
-        self.assertLessEqual({"lobsterdb", "tests", "examples"}, {f.parent.name for f in files})
+        self.assertLessEqual({"honkdb", "tests", "examples"}, {f.parent.name for f in files})
 
     def test_the_search_finds_each_way_to_start_a_program(self) -> None:
         for name in ("sub" + "process", "multi" + "processing"):

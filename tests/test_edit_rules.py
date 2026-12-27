@@ -10,8 +10,8 @@ import unittest
 import warnings
 from unittest import mock
 
-import lobsterdb
-from lobsterdb import _edit
+import honkdb
+from honkdb import _edit
 from support import MARKER, REQUEST_ID, Attack, FalseServer, answer, both, result, silence
 
 SAVED = answer({"committed": True, "inserted_ids": [], "change": 2})
@@ -88,11 +88,11 @@ class Rules(Attack):
             for arguments in others:
                 with self.subTest(str(arguments)):
                     self.fails(
-                        lobsterdb.ConfigError, lambda a=arguments: client.edit("bills", *a)
+                        honkdb.ConfigError, lambda a=arguments: client.edit("bills", *a)
                     )
             for time_limit in (0, -1, "1", 3601):
                 self.fails(
-                    lobsterdb.ConfigError,
+                    honkdb.ConfigError,
                     lambda t=time_limit: client.edit("b", 1, ["n"], self.fail, timeout=t),
                 )
         self.assertEqual(server.connections, 0)
@@ -103,7 +103,7 @@ class Rules(Attack):
             server = self.serve(SAVED, read=self.record(value, types=[type_]))
             with self.subTest(type_), kind(server.url, MARKER) as client:
                 self.fails(
-                    lobsterdb.ConfigError, lambda c=client: c.edit("b", 1, ["n"], self.fail)
+                    honkdb.ConfigError, lambda c=client: c.edit("b", 1, ["n"], self.fail)
                 )
                 self.assertEqual(len(server.requests), 1)
 
@@ -117,7 +117,7 @@ class Rules(Attack):
             server = self.serve(SAVED, read=read)
             with kind(server.url, MARKER) as client:
                 self.fails(
-                    lobsterdb.ProtocolError, lambda c=client: c.edit("b", 1, ["n"], self.fail)
+                    honkdb.ProtocolError, lambda c=client: c.edit("b", 1, ["n"], self.fail)
                 )
                 self.assertEqual(self.writes_of(server), [])
 
@@ -126,13 +126,13 @@ class Rules(Attack):
         server = self.false(silence)
         with kind(server.url, MARKER, retries=1) as client:
             self.fails(
-                lobsterdb.ConnectionFailed, lambda: client.edit("b", 1, ["n"], self.fail)
+                honkdb.ConnectionFailed, lambda: client.edit("b", 1, ["n"], self.fail)
             )
         self.assertTrue(all(map(is_read, server.requests)))
         server = self.false(lambda *_: time.sleep(0.5))
         with kind(server.url, MARKER) as client:
             self.fails(
-                lobsterdb.RequestTimeout,
+                honkdb.RequestTimeout,
                 lambda: client.edit("b", 1, ["n"], self.fail, timeout=0.1),
             )
 
@@ -156,7 +156,7 @@ class Rules(Attack):
             mock.patch.object(_edit.random, "uniform", side_effect=lambda *_: 0) as chance,
         ):
             error = self.fails(
-                lobsterdb.RecordChangedError,
+                honkdb.RecordChangedError,
                 lambda: client.edit("b", 1, ["n"], lambda _: runs.append(1) or {"n": PRIVATE}),
             )
         self.assertEqual((len(runs), len(self.writes_of(server))), (5, 5))
@@ -170,7 +170,7 @@ class Rules(Attack):
     def test_a_lost_answer_to_the_write_ends_it(self, kind) -> None:
         # The next answer would be record_changed. It would prove nothing.
         half = CHANGED[:-5]
-        proxy = answer({"error": {"code": "record_changed", "message": "x"}}, 409, is_lobster=False)
+        proxy = answer({"error": {"code": "record_changed", "message": "x"}}, 409, is_honk=False)
         for name, lost in {"closed": None, "half": half, "proxy": proxy}.items():
             left, runs = [lost, CHANGED], []
 
@@ -184,7 +184,7 @@ class Rules(Attack):
             server = self.false(reply, extra=cut)
             with self.subTest(name), kind(server.url, MARKER, retries=5) as client:
                 self.fails(
-                    lobsterdb.UnknownOutcomeError,
+                    honkdb.UnknownOutcomeError,
                     lambda c=client, r=runs: c.edit(
                         "b", 1, ["n"], lambda _: r.append(1) or {"n": 2}
                     ),
@@ -194,13 +194,13 @@ class Rules(Attack):
     @both
     def test_an_answer_with_a_wrong_check_value_is_no_record_changed(self, kind) -> None:
         wrong = CHANGED.replace(
-            b"\r\n", b"\r\nLobster-Request-Check: " + REQUEST_ID.encode() + b"\r\n", 1
+            b"\r\n", b"\r\nHonk-Request-Check: " + REQUEST_ID.encode() + b"\r\n", 1
         )
         runs = []
         server = self.serve(wrong)
         with kind(server.url, MARKER) as client:
             self.fails(
-                lobsterdb.UnknownOutcomeError,
+                honkdb.UnknownOutcomeError,
                 lambda: client.edit("b", 1, ["n"], lambda _: runs.append(1) or {"n": 2}),
             )
         self.assertEqual((len(runs), len(self.writes_of(server))), (1, 1))
@@ -210,8 +210,8 @@ class Rules(Attack):
         for error in (
             ValueError("mine"),
             KeyboardInterrupt(),
-            lobsterdb.RecordChangedError(operation="write"),
-            lobsterdb.BusyError(),
+            honkdb.RecordChangedError(operation="write"),
+            honkdb.BusyError(),
         ):
             server, runs = self.serve(SAVED), []
 
@@ -251,7 +251,7 @@ class Rules(Attack):
             for name, change in wrong.items():
                 with self.subTest(name):
                     error = self.fails(
-                        lobsterdb.ConfigError, lambda c=change: client.edit("b", 1, ["n"], c)
+                        honkdb.ConfigError, lambda c=change: client.edit("b", 1, ["n"], c)
                     )
                     self.assertEqual(error.operation, "edit")
                     self.assertNotIn(PRIVATE, str(error))
@@ -261,7 +261,7 @@ class Rules(Attack):
 
     def test_a_cancellation_works_during_and_between_the_runs(self) -> None:
         async def cancel(server: FalseServer, count: int) -> asyncio.CancelledError:
-            async with lobsterdb.AsyncClient(server.url, MARKER) as client:
+            async with honkdb.AsyncClient(server.url, MARKER) as client:
                 task = asyncio.create_task(client.edit("b", 1, ["n"], lambda _: {"n": 2}))
                 while len(server.requests) < count:
                     await asyncio.sleep(0.005)
@@ -288,7 +288,7 @@ class Rules(Attack):
 
     def test_both_clients_have_the_same_arguments(self) -> None:
         [one, two] = [
-            inspect.signature(kind.edit) for kind in (lobsterdb.Client, lobsterdb.AsyncClient)
+            inspect.signature(kind.edit) for kind in (honkdb.Client, honkdb.AsyncClient)
         ]
         self.assertEqual(one, two)
 

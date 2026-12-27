@@ -1,6 +1,6 @@
-"""The cases of LobsterDB in ``conformance``, sent with the clients.
+"""The cases of HonkDB in ``conformance``, sent with the clients.
 
-The README of ``tests/conformance`` in LobsterDB has the form of a case. A client cannot send each
+The README of ``tests/conformance`` in HonkDB has the form of a case. A client cannot send each
 case: it has no way to write a wrong header, for example. Such a case is left out for a reason of
 ``Left``, and the test prints how many. From the answer, a test sees only what the client gives to
 its caller, so it writes the body again from that.
@@ -18,7 +18,7 @@ from decimal import Decimal
 from typing import Any
 from urllib.parse import parse_qsl, unquote
 
-import lobsterdb
+import honkdb
 import programs
 from support import RealServer, both
 
@@ -71,7 +71,7 @@ def number_of(id: Any) -> int:
 def token_of(case: dict[str, Any], tokens: dict[str, str]) -> str:
     """Takes the header out of the case when it has only another token."""
     for header in case.get("headers", []):
-        if header[0] == "Authorization" and header[1].startswith("Bearer lob_"):
+        if header[0] == "Authorization" and header[1].startswith("Bearer hnk_"):
             case["headers"].remove(header)
             return header[1].removeprefix("Bearer ")
     if "token" not in case:
@@ -97,7 +97,7 @@ def load_of(case: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]]]
 
 def param(value: Any) -> Any:
     if isinstance(value, dict):
-        return lobsterdb.Param(value["type"], value["value"])
+        return honkdb.Param(value["type"], value["value"])
     if isinstance(value, float):
         raise Left("the client gives this value a type")
     return [param(one) for one in value] if isinstance(value, list) else value
@@ -159,7 +159,7 @@ def action_of(case: dict[str, Any]) -> Action:
             raise Left("a null that the client never sends")
         more = dict(body)
         if "vector" in more:
-            more["vector"] = lobsterdb.Vector(**more["vector"])
+            more["vector"] = honkdb.Vector(**more["vector"])
         return lambda client: of_recall(client.recall(**more))
     if path == "/v1/pattern":
         column = only(body, "pattern", "values", "column").get("column", {})
@@ -177,9 +177,9 @@ def file_action(case: dict[str, Any], method: str, query: str, headers: dict[str
     parts = parse_qsl(query)
     expected = {}
     if method == "PUT" and parts[-1:] == [("expected", "null")]:
-        expected = {"expected": lobsterdb.NO_FILE}
-    elif parts[-1:] == [("expected", "sha256")] and "Lobster-File-Expected" in headers:
-        expected = {"expected": headers.pop("Lobster-File-Expected")}
+        expected = {"expected": honkdb.NO_FILE}
+    elif parts[-1:] == [("expected", "sha256")] and "Honk-File-Expected" in headers:
+        expected = {"expected": headers.pop("Honk-File-Expected")}
     if expected:
         parts.pop()
     if [name for name, _ in parts] != ["collection", "id", "field"]:
@@ -190,9 +190,9 @@ def file_action(case: dict[str, Any], method: str, query: str, headers: dict[str
         if headers:
             raise Left("a header that the client never sends")
         return lambda client: of_download(client.download_file(*place))
-    if method != "PUT" or "Lobster-File-Name" not in headers:
+    if method != "PUT" or "Honk-File-Name" not in headers:
         raise Left("a file without a name")
-    name, kind = unquote(headers.pop("Lobster-File-Name")), headers.pop("Content-Type", None)
+    name, kind = unquote(headers.pop("Honk-File-Name")), headers.pop("Content-Type", None)
     if headers:
         raise Left("a header that the client never sends")
     more = {"name": name, "content": body_of(case).encode(), "media_type": kind}
@@ -215,7 +215,7 @@ def with_others(value: Any) -> dict[str, Any]:
     return found | dict(others)
 
 
-def of_info(info: lobsterdb.ServerInfo) -> dict[str, Any]:
+def of_info(info: honkdb.ServerInfo) -> dict[str, Any]:
     body = with_others(info)
     if not body["schema_changes"]:
         del body["schema_changes"]
@@ -254,7 +254,7 @@ def text_of(value: Any, kind: str) -> Any:
     return value
 
 
-def of_query(result: lobsterdb.Result) -> dict[str, Any]:
+def of_query(result: honkdb.Result) -> dict[str, Any]:
     rows = [[text_of(v, k) for v, k in zip(row, result.types, strict=True)] for row in result.rows]
     columns, types = list(result.columns), list(result.types)
     body = {"columns": columns, "types": types, "rows": rows, "stats": with_others(result.stats)}
@@ -270,18 +270,18 @@ def of_export(export: Any) -> dict[str, Any]:
     return {"$text": "".join(json.dumps(one, separators=(",", ":")) + "\n" for one in lines)}
 
 
-def of_dry_load(result: lobsterdb.LoadDryRun) -> dict[str, Any]:
+def of_dry_load(result: honkdb.LoadDryRun) -> dict[str, Any]:
     return with_others(result) | {"committed": False, "dry_run": True}
 
 
-def of_load(result: lobsterdb.LoadResult) -> dict[str, Any]:
+def of_load(result: honkdb.LoadResult) -> dict[str, Any]:
     body = with_others(result) | {"committed": True}
     assert body.pop("replayed") is False
     refs = {label: text_of(id, "int") for label, id in body.pop("refs").items()}
     return body | ({"refs": refs} if refs else {})
 
 
-def of_schema(schema: lobsterdb.Schema) -> dict[str, Any]:
+def of_schema(schema: honkdb.Schema) -> dict[str, Any]:
     body = with_others(schema)
     if body.pop("is_history_told"):
         days = {"days": schema.history.days} if schema.history else None
@@ -322,7 +322,7 @@ def of_change(change: int | None) -> dict[str, Any]:
     return {"committed": True} | ({} if change is None else {"change": change})
 
 
-def of_write(result: lobsterdb.WriteResult) -> dict[str, Any]:
+def of_write(result: honkdb.WriteResult) -> dict[str, Any]:
     more = of_added(result) | dict(result.other)
     return of_change(result.change) | more | {
         "inserted_ids": [text_of(id, "int") for id in result.inserted_ids],
@@ -333,14 +333,14 @@ def of_write(result: lobsterdb.WriteResult) -> dict[str, Any]:
     }
 
 
-def of_dry_run(result: lobsterdb.DryRunResult) -> dict[str, Any]:
+def of_dry_run(result: honkdb.DryRunResult) -> dict[str, Any]:
     records = of_entries(result.records, result.types)
     body = {"types": result.types, "records": records, "more": result.more}
     body |= of_added(result) | dict(result.other)
     return body | {"committed": False, "dry_run": True, "triggers": result.triggers}
 
 
-def of_recall(result: lobsterdb.RecallResult) -> dict[str, Any]:
+def of_recall(result: honkdb.RecallResult) -> dict[str, Any]:
     notes = []
     for note in result.notes:
         body = with_others(note) | {"id": text_of(note.id, "int")}
@@ -351,7 +351,7 @@ def of_recall(result: lobsterdb.RecallResult) -> dict[str, Any]:
     return body | dict(result.other)
 
 
-def of_pattern(result: lobsterdb.PatternResult) -> dict[str, Any]:
+def of_pattern(result: honkdb.PatternResult) -> dict[str, Any]:
     body = with_others(result)
     body |= {name: [with_others(one) for one in body[name]] for name in ("parts", "values")}
     if result.column:
@@ -361,19 +361,19 @@ def of_pattern(result: lobsterdb.PatternResult) -> dict[str, Any]:
     return body
 
 
-def of_history(page: lobsterdb.HistoryPage) -> dict[str, Any]:
+def of_history(page: honkdb.HistoryPage) -> dict[str, Any]:
     # For one record, the entries do not have its collection, but ``types`` has only that one.
     collection = next(iter(page.types)) if len(page.types) == 1 else None
     entries = of_entries(page.entries, page.types, collection)
     return {"types": page.types, "changes": entries, "more": page.more} | dict(page.other)
 
 
-def of_download(download: lobsterdb.Download) -> dict[str, Any]:
+def of_download(download: honkdb.Download) -> dict[str, Any]:
     text = download.content.decode()
     return {"$text": text, "$name": download.name, "$sha256": download.sha256}
 
 
-def of_error(error: lobsterdb.LobsterError) -> dict[str, Any]:
+def of_error(error: honkdb.HonkError) -> dict[str, Any]:
     message = error.server_message()
     assert message, f"the client has no message of the server: {error}"
     found = {name: value for name, value in vars_of(message).items() if value is not None}
@@ -420,19 +420,19 @@ def has_path(body: Any, path: str) -> bool:
     return True
 
 
-def kind_of(error: lobsterdb.LobsterError) -> type[lobsterdb.LobsterError]:
+def kind_of(error: honkdb.HonkError) -> type[honkdb.HonkError]:
     status = error.status or 0
     if error.code == "record_changed":
-        return lobsterdb.RecordChangedError
+        return honkdb.RecordChangedError
     if error.code == "roles_can_use":
-        return lobsterdb.RolesCanUseError
+        return honkdb.RolesCanUseError
     if error.code == "note_exists":
-        return lobsterdb.NoteExistsError
+        return honkdb.NoteExistsError
     if status in (401, 403):
-        return lobsterdb.AuthError
+        return honkdb.AuthError
     if status in (429, 503):
-        return lobsterdb.BusyError
-    return lobsterdb.RequestError if status < 500 else lobsterdb.ServerError
+        return honkdb.BusyError
+    return honkdb.RequestError if status < 500 else honkdb.ServerError
 
 
 def problems(wanted: dict[str, Any], status: int, body: dict[str, Any]) -> list[str]:
@@ -451,7 +451,7 @@ def problems(wanted: dict[str, Any], status: int, body: dict[str, Any]) -> list[
     name = wanted.get("headers", {}).get("content-disposition")
     if name and body.get("$name") != unquote(name.split("''")[1]):
         found.append("the name of the file")
-    hash = wanted.get("headers", {}).get("lobster-file-sha256")
+    hash = wanted.get("headers", {}).get("honk-file-sha256")
     if hash and body.get("$sha256") != hash:
         found.append("the hash of the file")
     return found
@@ -485,7 +485,7 @@ def prepare(case: dict[str, Any], client_of: Callable[[dict], Any]) -> tuple[Any
     case["headers"] = [
         [name, value]
         for name, value in case.get("headers", [])
-        if name != "Lobster-Request-Check" or not re.fullmatch("[0-9a-f]{32}", value)
+        if name != "Honk-Request-Check" or not re.fullmatch("[0-9a-f]{32}", value)
     ]
     if case["name"].startswith("floats: ") and "parts" in case:
         # Later cases need this change. The client writes the same number with fewer digits.
@@ -502,7 +502,7 @@ class Conformance(unittest.TestCase):
         setup = read("setup")
         server = RealServer(*setup["options"], *options)
         self.addCleanup(server.close)
-        with lobsterdb.Client(server.url, server.token) as client:
+        with honkdb.Client(server.url, server.token) as client:
             client.write([*setup["changes"], *more])
         tokens = {"admin": server.token}
         self.assertEqual(setup["tokens"]["admin"], "admin")
@@ -517,7 +517,7 @@ class Conformance(unittest.TestCase):
                 # Without a repeat, each case is one request.
                 try:
                     clients[token] = kind(server.url, token, retries=0)
-                except lobsterdb.ConfigError:
+                except honkdb.ConfigError:
                     raise Left("a token that the client refuses") from None
                 clients[token].__enter__()
                 self.addCleanup(clients[token].__exit__, None, None, None)
@@ -528,13 +528,13 @@ class Conformance(unittest.TestCase):
     def send(self, client: Any, case: dict[str, Any], action: Action) -> tuple[int, dict]:
         try:
             return 200, action(client)
-        except lobsterdb.ConfigError:
+        except honkdb.ConfigError:
             # The client saw the problem before the server, which must refuse it too.
             # The server sees 0 as the id of a missing record.
             refusals = (400, 404, 413) if "id=0&" in case["path"] else (400, 413)
             self.assertIn(case["answer"]["status"], refusals, case["name"])
             return case["answer"]["status"], {}
-        except lobsterdb.LobsterError as error:
+        except honkdb.HonkError as error:
             self.assertIsNotNone(error.status, f"{case['name']}: {error}")
             self.assertIs(type(error), kind_of(error), case["name"])
             return error.status, of_error(error)

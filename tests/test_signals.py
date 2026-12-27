@@ -17,14 +17,14 @@ import time
 import unittest
 from unittest import mock
 
-import lobsterdb
+import honkdb
 import programs
 from support import MARKER, OK, WRITE, Attack, answer
 
-INFO = answer({"name": "lobsterdb", "idempotency": {"seconds": 3600}})
+INFO = answer({"name": "honkdb", "idempotency": {"seconds": 3600}})
 SAVED = answer({"committed": True, "inserted_ids": [], "change": 2})
 PLACES = 2
-PACKAGE = os.path.dirname(lobsterdb.__file__)
+PACKAGE = os.path.dirname(honkdb.__file__)
 
 
 class Stop(Exception):
@@ -77,9 +77,9 @@ class Signals(Attack):
     def late(*_: object) -> None:
         raise Late
 
-    def client(self, keys: bool = False, **options) -> lobsterdb.Client:
+    def client(self, keys: bool = False, **options) -> honkdb.Client:
         options = {"timeout": 5, "max_connections": PLACES, "write_keys": keys, **options}
-        client = lobsterdb.Client(self.server.url, MARKER, **options)
+        client = honkdb.Client(self.server.url, MARKER, **options)
         self.addCleanup(client.close)
         return client
 
@@ -90,12 +90,12 @@ class Signals(Attack):
         finally:
             signal.setitimer(signal.ITIMER_REAL, 0)
 
-    def still_works(self, client: lobsterdb.Client, where: object) -> None:
+    def still_works(self, client: honkdb.Client, where: object) -> None:
         # One more than the places, because each error could take one.
         for _ in range(PLACES + 1):
             try:
                 self.assertEqual(self.soon(client.write, WRITE).change, 2)
-            except (Late, lobsterdb.LobsterError) as error:
+            except (Late, honkdb.HonkError) as error:
                 self.fail(f"after an error at {where}: {error!r}")
         self.assertLessEqual(len(client._pool.idle), PLACES)
 
@@ -120,7 +120,7 @@ class Signals(Attack):
         sys.settrace(look)
         try:
             action()
-        except (Stop, lobsterdb.UnknownOutcomeError):
+        except (Stop, honkdb.UnknownOutcomeError):
             pass
         finally:
             sys.settrace(before)
@@ -175,7 +175,7 @@ class Signals(Attack):
         main = threading.main_thread().ident
         full = self.client(max_connections=1)
         full._pool._line.append(queue.SimpleQueue())
-        by_name = lobsterdb.Client("https://db.example", MARKER, timeout=5)
+        by_name = honkdb.Client("https://db.example", MARKER, timeout=5)
         self.addCleanup(by_name.close)
         for client in (full, by_name):
             with self.subTest(client), mock.patch.object(socket, "getaddrinfo", find):
@@ -202,7 +202,7 @@ class Signals(Attack):
                 break
             # Not ``fails``: the trace also raises where no signal can come, and Python then keeps
             # the last ``IndexError`` as the context of all errors after it.
-            with self.assertRaises(lobsterdb.ConfigError) as found:
+            with self.assertRaises(honkdb.ConfigError) as found:
                 self.soon(client.write, WRITE)
             self.assertEqual(found.exception.code, "client_closed")
         self.assertGreater(count, 4)
@@ -229,7 +229,7 @@ class Signals(Attack):
                             self.soon(client.write, WRITE)
                         sender.join()
                         is_over = True
-                    except (Stop, lobsterdb.UnknownOutcomeError):
+                    except (Stop, honkdb.UnknownOutcomeError):
                         pass
                 self.still_works(client, "a random moment")
 
@@ -269,7 +269,7 @@ class Signals(Attack):
         def use(*_: object) -> None:
             try:
                 client.write(WRITE, timeout=0.2)
-            except lobsterdb.LobsterError as error:
+            except honkdb.HonkError as error:
                 errors.append(error)
 
         signal.signal(signal.SIGUSR1, use)
@@ -284,7 +284,7 @@ class Signals(Attack):
         client = self.client(max_connections=1)
         self.assertEqual(self.soon(client.write, WRITE).change, 2)
         (error,) = errors
-        self.assertEqual((type(error), error.code), (lobsterdb.RequestTimeout, "timeout"))
+        self.assertEqual((type(error), error.code), (honkdb.RequestTimeout, "timeout"))
         self.assertIn("nothing was sent", str(error))
         self.assertEqual(len(self.server.requests), 1)
 
@@ -355,7 +355,7 @@ class Cancel(Attack):
 
         async def run(keys: bool) -> int:
             options = {"timeout": 5, "max_connections": PLACES, "write_keys": keys}
-            async with lobsterdb.AsyncClient(server.url, MARKER, **options) as client:
+            async with honkdb.AsyncClient(server.url, MARKER, **options) as client:
                 steps = 0
                 while True:
                     steps += 1

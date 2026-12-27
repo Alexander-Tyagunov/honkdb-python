@@ -15,7 +15,7 @@ from ._model import (
     ConfigError,
     ConnectionFailed,
     Hidden,
-    LobsterError,
+    HonkError,
     ProtocolError,
     SavedAnswerUnavailableError,
     UnknownOutcomeError,
@@ -91,7 +91,7 @@ class KeyedWrite(Call[T]):
             self._seconds = min(seconds, self._seconds)
 
     def not_looked(self, stop: BaseException, is_verdict: bool) -> BaseException | None:
-        if not is_verdict or not isinstance(stop, LobsterError):
+        if not is_verdict or not isinstance(stop, HonkError):
             # Ctrl+C, a cancellation, an error of the program itself, or one of this call.
             return stop
         if self._lost is not None:
@@ -174,7 +174,7 @@ class KeyedWrite(Call[T]):
         if self._lost is None:
             self._lost = self.unknown(error)
         # Nobody expects another kind of error here, so it is no reason to send the write again.
-        is_known = isinstance(source, LobsterError | OSError)
+        is_known = isinstance(source, HonkError | OSError)
         can_repeat = self._key is not None and self._tries < MAX_TRIES and is_known
         if not can_repeat or not self._is_lost(error):
             raise self.end(self._lost)
@@ -184,7 +184,7 @@ class KeyedWrite(Call[T]):
             raise self.end(self._lost)
         return Wait(wait)
 
-    def _is_lost(self, error: LobsterError) -> bool:
+    def _is_lost(self, error: HonkError) -> bool:
         """Is there no answer of the server? Any answer with the value of the request is one."""
         if isinstance(error, ConnectionFailed):
             return error.code != "certificate_refused"

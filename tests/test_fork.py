@@ -20,9 +20,9 @@ import warnings
 from pathlib import Path
 from unittest import mock
 
-import lobsterdb
+import honkdb
 import test_tls
-from lobsterdb import _fork
+from honkdb import _fork
 from support import MARKER, OK, WRITE, Attack, answer, make_certificates, result
 from test_signals import INFO, PACKAGE, SAVED
 
@@ -41,7 +41,7 @@ class Fork(Attack):
 
     @classmethod
     def setUpClass(cls) -> None:
-        folder = tempfile.TemporaryDirectory(prefix="lobster-sdk-")
+        folder = tempfile.TemporaryDirectory(prefix="honk-sdk-")
         cls.addClassCleanup(folder.cleanup)
         cls.folder = Path(folder.name)
         make_certificates(cls.folder)
@@ -131,7 +131,7 @@ class Fork(Attack):
         for of_server, of_client in self.ways():
             server = self.false(reply, **of_server)
             for _ in range(5):
-                with lobsterdb.Client(server.url, MARKER, **of_client) as client:
+                with honkdb.Client(server.url, MARKER, **of_client) as client:
                     first, other = self.both(lambda c=client: c.write(WRITE).change)
                     self.assertEqual(first, "value 2")
                     self.assertIn("UnknownOutcomeError unknown_outcome", other)
@@ -156,7 +156,7 @@ class Fork(Attack):
 
             server = self.false(reply, **of_server)
             with (
-                lobsterdb.Client(server.url, MARKER, **of_client) as client,
+                honkdb.Client(server.url, MARKER, **of_client) as client,
                 mock.patch.object(random, "uniform", return_value=0.15),
             ):
                 first, other = self.both(lambda c=client: c.write(WRITE).change)
@@ -185,7 +185,7 @@ class Fork(Attack):
                     return look
 
                 before = len(self.writes(server))
-                with lobsterdb.Client(server.url, MARKER, **of_client) as client:
+                with honkdb.Client(server.url, MARKER, **of_client) as client:
 
                     def write(client=client, look=look) -> int:
                         sys.settrace(look)
@@ -221,7 +221,7 @@ class Fork(Attack):
                 self.signal()
 
             threading.Thread(target=later).start()
-            with lobsterdb.Client(server.url, MARKER, **of_client) as client:
+            with honkdb.Client(server.url, MARKER, **of_client) as client:
                 options = {"name": "a", "content": content}
                 self.both(lambda c=client, o=options: c.upload_file("a", 1, "f", **o))
             self.assertEqual(found, [expected])
@@ -234,9 +234,9 @@ class Fork(Attack):
             return FILE
 
         server = self.false(reply)
-        with tempfile.TemporaryDirectory(prefix="lobster-sdk-") as folder:
+        with tempfile.TemporaryDirectory(prefix="honk-sdk-") as folder:
             target = Path(folder) / "file"
-            with lobsterdb.Client(server.url, MARKER) as client:
+            with honkdb.Client(server.url, MARKER) as client:
                 first, other = self.both(lambda: client.download_file("a", 1, "f", to=target))
             self.assertIn("value", first)
             self.assertIn("ConfigError other_process", other)
@@ -246,7 +246,7 @@ class Fork(Attack):
     def test_idle_connections_stay_with_the_first_process(self) -> None:
         for of_server, of_client in self.ways():
             server = self.false(lambda r, _: SAVED if is_write(r) else INFO, **of_server)
-            with lobsterdb.Client(server.url, MARKER, **of_client) as client:
+            with honkdb.Client(server.url, MARKER, **of_client) as client:
                 client.write(WRITE)
 
                 def act(client=client) -> int:
@@ -283,7 +283,7 @@ class Fork(Attack):
             server = self.false(lambda r, _: SAVED if is_write(r) else INFO, **of_server)
 
             def act(is_second: bool, url=server.url, options=of_client) -> list[str]:
-                client = lobsterdb.Client(url, MARKER, **options)
+                client = honkdb.Client(url, MARKER, **options)
                 client.write(WRITE)
                 number = client._pool.idle[0]._socket.fileno()
 
@@ -302,7 +302,7 @@ class Fork(Attack):
             server = self.false(lambda r, _: SAVED if is_write(r) else INFO, **of_server)
 
             def act(has_device: bool, url=server.url, options=of_client) -> str:
-                client = lobsterdb.Client(url, MARKER, **options)
+                client = honkdb.Client(url, MARKER, **options)
                 client.write(WRITE)
                 connection = client._pool.idle[0]._socket
                 number = connection.fileno()
@@ -340,7 +340,7 @@ class Fork(Attack):
     def test_a_file_without_a_device_forgets_its_number(self) -> None:
         def act() -> bool:
             os.devnull = "/no-such-device"
-            with tempfile.TemporaryDirectory(prefix="lobster-sdk-") as folder:
+            with tempfile.TemporaryDirectory(prefix="honk-sdk-") as folder:
                 file = _fork.guard(open(Path(folder) / "file", "wb"), os.getpid())
                 file.write(b"part")
                 number = file.fileno()
@@ -363,7 +363,7 @@ class Fork(Attack):
             return RECORD
 
         server = self.false(reply)
-        with lobsterdb.Client(server.url, MARKER) as client:
+        with honkdb.Client(server.url, MARKER) as client:
             first, other = self.both(lambda: client.edit("b", 1, ["n"], lambda _: {"n": 2}).change)
         self.assertEqual(first, "value 2")
         self.assertIn("ConfigError other_process", other)
@@ -381,7 +381,7 @@ class Fork(Attack):
             server = self.false(reply, **of_server)
 
             async def run(url=server.url, options=of_client) -> int:
-                async with lobsterdb.AsyncClient(url, MARKER, **options) as client:
+                async with honkdb.AsyncClient(url, MARKER, **options) as client:
                     return (await client.write(WRITE)).change
 
             for _ in range(3):

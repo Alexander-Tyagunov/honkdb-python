@@ -9,7 +9,7 @@ import traceback
 import unittest
 from typing import Any
 
-import lobsterdb
+import honkdb
 from support import MARKER, Attack, RealServer, answer, both
 
 PART = {"start": 0, "end": 6, "level": 0, "text": "a digit"}
@@ -63,16 +63,16 @@ class Patterns(Attack):
         server = self.false(answer(BODY))
         with kind(server.url, MARKER) as client:
             for pattern in (None, 1, b"a", ["a"], "\ud800"):
-                self.fails(lobsterdb.ConfigError, lambda x=pattern: client.try_pattern(x))
+                self.fails(honkdb.ConfigError, lambda x=pattern: client.try_pattern(x))
             for values in (None, "abc", b"abc", 1, {"a": 1}, [None], [1], ["a", b"b"], ["\ud800"]):
-                self.fails(lobsterdb.ConfigError, lambda x=values: client.try_pattern("a", x))
+                self.fails(honkdb.ConfigError, lambda x=values: client.try_pattern("a", x))
             wrong: list[dict[str, Any]] = [{"collection": "a"}, {"field": "a"}]
             for value in (None, "", " ", 1, ["a"]):
                 wrong += [{"collection": value}, {"field": value}]
                 wrong += [PLACE | {"collection": value}, PLACE | {"field": value}]
             for place in wrong:
                 self.fails(
-                    lobsterdb.ConfigError, lambda x=place: client.try_pattern("a", ["b"], **x)
+                    honkdb.ConfigError, lambda x=place: client.try_pattern("a", ["b"], **x)
                 )
         self.assertEqual(server.requests, [])
 
@@ -96,11 +96,11 @@ class Patterns(Attack):
         for body in bodies:
             with self.subTest(body), kind(self.false(answer(body)).url, MARKER) as client:
                 self.fails(
-                    lobsterdb.ProtocolError, lambda c=client: c.try_pattern("a", ["b"], **PLACE)
+                    honkdb.ProtocolError, lambda c=client: c.try_pattern("a", ["b"], **PLACE)
                 )
         # Nobody asked for a field, so the answer is one to another question.
         with kind(self.false(answer(good)).url, MARKER) as client:
-            self.fails(lobsterdb.ProtocolError, lambda: client.try_pattern("a", ["b"]))
+            self.fails(honkdb.ProtocolError, lambda: client.try_pattern("a", ["b"]))
 
     @both
     def test_no_value_is_in_a_log(self, kind) -> None:
@@ -120,9 +120,9 @@ class Patterns(Attack):
                 for more in ({}, {"collection": private}, dict.fromkeys(PLACE, private)):
                     try:
                         error: Any = client.try_pattern(private, [private], **more)
-                    except lobsterdb.LobsterError as caught:
+                    except honkdb.HonkError as caught:
                         error = caught
-                    self.assertIsInstance(error, lobsterdb.LobsterError)
+                    self.assertIsInstance(error, honkdb.HonkError)
                     shown = "".join(traceback.format_exception(error)) + repr(vars(error))
                     self.assertNotIn(private, shown)
 
@@ -144,7 +144,7 @@ class Patterns(Attack):
             wanted = client.query("customers | take 1 | select id, name").rows[0]
             self.assertEqual([column.examples[0].id, column.examples[0].value], wanted)
             for pattern, code in (("a(b", "invalid_query"), ("(a{1000}){1000}", "invalid_input")):
-                with self.assertRaises(lobsterdb.RequestError) as caught:
+                with self.assertRaises(honkdb.RequestError) as caught:
                     client.try_pattern(pattern)
                 self.assertEqual(caught.exception.code, code)
 

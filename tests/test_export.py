@@ -12,8 +12,8 @@ import unittest
 import warnings
 from decimal import Decimal
 
-import lobsterdb
-from lobsterdb import _export
+import honkdb
+from honkdb import _export
 from support import MARKER, REQUEST_ID, Attack, FalseServer, RealServer, answer, both, idle_of
 from support import result as query_result
 
@@ -43,7 +43,7 @@ def export(body: bytes, *headers: str, kind: str = "application/x-ndjson", size:
     size = size or max(len(body), 1)
     parts = [body[at : at + size] for at in range(0, len(body), size)]
     names = ["HTTP/1.1 200 OK", f"Content-Type: {kind}", "Transfer-Encoding: chunked"]
-    names += ["Lobster-Api-Version: 1", f"Lobster-Request-Id: {REQUEST_ID}", *headers, "", ""]
+    names += ["Honk-Api-Version: 1", f"Honk-Request-Id: {REQUEST_ID}", *headers, "", ""]
     chunks = b"".join(b"%x\r\n%s\r\n" % (len(part), part) for part in parts)
     return "\r\n".join(names).encode() + chunks + b"0\r\n\r\n"
 
@@ -61,7 +61,7 @@ class Export(Attack):
 
             try:
                 run()
-            except lobsterdb.LobsterError as error:
+            except honkdb.HonkError as error:
                 self.check_no_token(error)
                 return rows, error
         return rows, None
@@ -95,7 +95,7 @@ class Export(Attack):
         begin = whole.index(b"\r\n\r\n") + 4
         for at in range(begin, len(whole)):
             rows, error = self.read(kind, whole[:at], hang_up)
-            self.assertIsInstance(error, lobsterdb.LobsterError, at)
+            self.assertIsInstance(error, honkdb.HonkError, at)
             self.assertEqual(rows, VALUES[: len(rows)], at)
 
     @both
@@ -109,8 +109,8 @@ class Export(Attack):
         with kind(server.url, MARKER) as client:
             rows = iter(client.export("orders"))
             self.assertEqual(next(rows), VALUES[0])
-            error = self.fails(lobsterdb.LobsterError, lambda: next(rows))
-            self.assertIsInstance(error, lobsterdb.ConnectionFailed | lobsterdb.ProtocolError)
+            error = self.fails(honkdb.HonkError, lambda: next(rows))
+            self.assertIsInstance(error, honkdb.ConnectionFailed | honkdb.ProtocolError)
             # The loop is over, but it never had a normal end. Nothing was sent again.
             self.assertEqual(len(server.requests), 1)
 
@@ -148,12 +148,12 @@ class Export(Attack):
         for name, body in wrong.items():
             with self.subTest(name):
                 rows, error = self.read(kind, export(body))
-                self.assertIsInstance(error, lobsterdb.ProtocolError)
+                self.assertIsInstance(error, honkdb.ProtocolError)
                 self.assertEqual(rows, VALUES[: len(rows)])
                 self.assertEqual(error.operation, "export")
         for wrong_kind in ("application/json", "text/plain"):
             _, error = self.read(kind, export(GOOD, kind=wrong_kind))
-            self.assertIsInstance(error, lobsterdb.ProtocolError)
+            self.assertIsInstance(error, honkdb.ProtocolError)
 
     @both
     def test_names_two_times_only_in_json(self, kind) -> None:
@@ -170,7 +170,7 @@ class Export(Attack):
             line = {"error": {"code": code, "message": secret, "hint": "ask again"}}
             for body in (lines(HEAD, ROWS[0], line), lines(line)):
                 rows, error = self.read(kind, export(body))
-                self.assertIs(type(error), lobsterdb.ServerError)
+                self.assertIs(type(error), honkdb.ServerError)
                 self.assertEqual((error.code, error.status), (code, None))
                 self.assertEqual(error.request_id, REQUEST_ID)
                 self.assertEqual(error.server_message().message, secret)
@@ -178,7 +178,7 @@ class Export(Attack):
                 self.assertNotIn(secret, str(error) + repr(error) + repr(vars(error)))
                 self.assertEqual(rows, VALUES[: len(rows)])
         _, error = self.read(kind, export(lines(HEAD, {"error": "broken"})))
-        self.assertIsInstance(error, lobsterdb.ProtocolError)
+        self.assertIsInstance(error, honkdb.ProtocolError)
 
     @both
     def test_sent_again_only_before_the_first_line(self, kind) -> None:
@@ -189,7 +189,7 @@ class Export(Attack):
         self.assertEqual(len(server.requests), 3)
         server = self.false(export(lines(HEAD, ROWS[0])))
         with kind(server.url, MARKER) as client, client.export("orders") as found:
-            self.fails(lobsterdb.ProtocolError, lambda: list(found))
+            self.fails(honkdb.ProtocolError, lambda: list(found))
         self.assertEqual(len(server.requests), 1)
 
     @both
@@ -197,7 +197,7 @@ class Export(Attack):
         body = {"error": {"code": "unknown_name", "message": "m", "start": 0, "end": 6}}
         server = self.false(lambda _, count: answer(body, 400) if count == 1 else export(GOOD))
         with kind(server.url, MARKER) as client:
-            error = self.fails(lobsterdb.RequestError, lambda: client.export("orders"))
+            error = self.fails(honkdb.RequestError, lambda: client.export("orders"))
             self.assertEqual(error.server_message().place_in("orders"), (0, 6))
             self.assertEqual(len(idle_of(client)), 1)
             with client.export("orders") as found:
@@ -212,18 +212,18 @@ class Export(Attack):
             found = client.export("orders")
             self.assertEqual(len(list(found)), 2)
             for again in (lambda: list(found), lambda: list(found.records())):
-                error = self.fails(lobsterdb.ConfigError, again)
+                error = self.fails(honkdb.ConfigError, again)
                 self.assertEqual(error.code, "already_read")
             closed = client.export("orders")
             closed.close()
-            error = self.fails(lobsterdb.ConfigError, lambda: list(closed))
+            error = self.fails(honkdb.ConfigError, lambda: list(closed))
             self.assertEqual(error.code, "export_closed")
             left = client.export("orders")
             rows = iter(left)
             next(rows)
             left.close()
             # The row was there already, and still the loop has no normal end.
-            error = self.fails(lobsterdb.ConfigError, lambda: list(rows))
+            error = self.fails(honkdb.ConfigError, lambda: list(rows))
             self.assertEqual(error.code, "export_closed")
 
     @both
@@ -231,7 +231,7 @@ class Export(Attack):
         head = {"columns": ["a", "a"], "types": ["int", "int"]}
         server = self.false(export(lines(head, ["1", "2"], end(1))))
         with kind(server.url, MARKER) as client, client.export("orders") as found:
-            error = self.fails(lobsterdb.ProtocolError, lambda: list(found.records()))
+            error = self.fails(honkdb.ProtocolError, lambda: list(found.records()))
             self.assertEqual(error.code, "duplicate_columns")
             self.assertEqual(list(found), [[1, 2]])
 
@@ -278,7 +278,7 @@ class Export(Attack):
 
     def test_an_export_that_nobody_reads(self) -> None:
         server, is_closed = self.endless(lines(*ROWS) * 100)
-        with lobsterdb.Client(server.url, MARKER) as client, warnings.catch_warnings():
+        with honkdb.Client(server.url, MARKER) as client, warnings.catch_warnings():
             warnings.simplefilter("ignore", ResourceWarning)
             client.export("orders")
             gc.collect()
@@ -311,7 +311,7 @@ class Export(Attack):
             started = time.monotonic()
             rows = iter(client.export("orders", timeout=0.4))
             next(rows)
-            self.fails(lobsterdb.RequestTimeout, lambda: next(rows))
+            self.fails(honkdb.RequestTimeout, lambda: next(rows))
             self.assertLess(time.monotonic() - started, 2)
         # The work of the program counts too, also when the rows are already here.
         server = self.false(export(GOOD))
@@ -319,11 +319,11 @@ class Export(Attack):
             rows = iter(client.export("orders", timeout=0.2))
             next(rows)
             time.sleep(0.25)
-            self.fails(lobsterdb.RequestTimeout, lambda: next(rows))
+            self.fails(honkdb.RequestTimeout, lambda: next(rows))
 
     def test_the_usual_time_limit(self) -> None:
-        with lobsterdb.Client("http://127.0.0.1:1", MARKER, timeout=1) as client:
-            call = client._new_call(1, lobsterdb._requests.export("orders", None, None), None)
+        with honkdb.Client("http://127.0.0.1:1", MARKER, timeout=1) as client:
+            call = client._new_call(1, honkdb._requests.export("orders", None, None), None)
             self.assertEqual(call.time_limit, 660)
 
     @both
@@ -382,7 +382,7 @@ class Export(Attack):
         head = {"columns": ["salary"], "types": ["int"]}
         server = self.false(export(lines(head, end(0))))
         with (
-            lobsterdb.Client(server.url, MARKER) as client,
+            honkdb.Client(server.url, MARKER) as client,
             client.export("orders | where a = 'b'") as found,
         ):
             self.assertEqual(repr(found), "Export(1 columns)")
@@ -410,7 +410,7 @@ class RealExport(unittest.TestCase):
                 next(iter(found))
             with client.export("things | agg count()") as found:
                 self.assertEqual(list(found), [[count]])
-            with self.assertRaises(lobsterdb.RequestError):
+            with self.assertRaises(honkdb.RequestError):
                 client.export("nothing")
 
 

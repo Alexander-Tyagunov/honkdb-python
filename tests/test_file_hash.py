@@ -8,11 +8,11 @@ import unittest
 from pathlib import Path
 from typing import Any
 
-import lobsterdb
+import honkdb
 from support import MARKER, Attack, RealServer, answer, both, result, silence
 from test_real import COLLECTION, insert
 
-NO_FILE = lobsterdb.NO_FILE
+NO_FILE = honkdb.NO_FILE
 NAME = "Content-Disposition: attachment; filename*=UTF-8''a.txt"
 OLD, NEW = b"old", b"new"
 
@@ -22,7 +22,7 @@ def sha256(data: bytes) -> str:
 
 
 def file_answer(content: bytes, *hashes: str) -> bytes:
-    headers = [f"Lobster-File-Sha256: {one}" for one in hashes]
+    headers = [f"Honk-File-Sha256: {one}" for one in hashes]
     return answer(content, 200, NAME, *headers, kind="application/octet-stream")
 
 
@@ -48,7 +48,7 @@ class Downloads(Attack):
                 to = Path(folder) / "copy"
                 for more in ({}, {"to": to}):
                     error = self.fails(
-                        lobsterdb.ProtocolError,
+                        honkdb.ProtocolError,
                         lambda c=client, m=more: c.download_file("a", 1, "scan", **m),
                     )
                     self.assertEqual(error.code, "file_hash_mismatch")
@@ -67,7 +67,7 @@ class Downloads(Attack):
             server = self.false(file_answer(b"abc", *hashes))
             with kind(server.url, MARKER) as client:
                 error = self.fails(
-                    lobsterdb.ProtocolError, lambda c=client: c.download_file("a", 1, "scan")
+                    honkdb.ProtocolError, lambda c=client: c.download_file("a", 1, "scan")
                 )
                 self.assertEqual(error.code, "invalid_answer")
 
@@ -82,14 +82,14 @@ class Downloads(Attack):
         for wrong in (None, "", sha256(b"abc").upper(), "a" * 63, 1):
             server = self.false(answer(result([[file | {"sha256": wrong}]], "file")))
             with kind(server.url, MARKER) as client:
-                self.fails(lobsterdb.ProtocolError, lambda c=client: c.query("x"))
+                self.fails(honkdb.ProtocolError, lambda c=client: c.query("x"))
 
 
 class Uploads(Attack):
     def setUp(self) -> None:
         self.server = RealServer()
         self.addCleanup(self.server.close)
-        with lobsterdb.Client(self.server.url, self.server.token) as client:
+        with honkdb.Client(self.server.url, self.server.token) as client:
             client.write([COLLECTION])
 
     def put(self, client: Any, id: int, content: bytes, **more: Any) -> Any:
@@ -104,7 +104,7 @@ class Uploads(Attack):
             def changed(content: bytes, expected: Any) -> None:
                 before = read()
                 error = self.fails(
-                    lobsterdb.RecordChangedError,
+                    honkdb.RecordChangedError,
                     lambda: self.put(client, id, content, expected=expected),
                 )
                 self.assertEqual((error.code, error.status), ("record_changed", 409))
@@ -125,10 +125,10 @@ class Uploads(Attack):
                 change = {"op": "update", "collection": "things", "id": id}
                 return client.write([change | {"expected": expected, "record": {"scan": None}}])
 
-            self.fails(lobsterdb.RecordChangedError, lambda: remove({"scan": sha256(NEW)}))
+            self.fails(honkdb.RecordChangedError, lambda: remove({"scan": sha256(NEW)}))
             self.assertEqual(read(), OLD)
             remove({"scan": sha256(OLD)})
-            self.fails(lobsterdb.RecordChangedError, lambda: remove({"scan": sha256(OLD)}))
+            self.fails(honkdb.RecordChangedError, lambda: remove({"scan": sha256(OLD)}))
             remove({"scan": None})
 
     @both
@@ -143,11 +143,11 @@ class Uploads(Attack):
                 update | {"record": {"scan": value}},
                 update | {"expected": {"scan": value}, "record": {"scan": None}},
             ):
-                error = self.fails(lobsterdb.RequestError, lambda c=change: client.write([c]))
+                error = self.fails(honkdb.RequestError, lambda c=change: client.write([c]))
                 self.assertEqual(error.code, "invalid_value")
                 self.assertNotIn(sha256(OLD), str(error))
             self.fails(
-                lobsterdb.ConfigError,
+                honkdb.ConfigError,
                 lambda: client.edit("things", id, ["scan"], lambda one: {"scan": None}),
             )
             self.assertEqual(client.download_file("things", id, "scan").content, OLD)
@@ -159,13 +159,13 @@ class Uploads(Attack):
             for more in ({"expected": sha256(OLD)}, {"expected": NO_FILE}, {}):
                 self.put(client, 1, NEW, **more)
         with_hash, without_file, without = (one.split(b"\r\n\r\n")[0] for one in server.requests)
-        line = b"\r\nLobster-File-Expected: " + sha256(OLD).encode()
+        line = b"\r\nHonk-File-Expected: " + sha256(OLD).encode()
         self.assertIn(b"&expected=sha256 HTTP/1.1\r\n", with_hash)
         self.assertEqual((with_hash.count(line), with_hash.count(sha256(OLD).encode())), (1, 1))
         self.assertIn(b"&expected=null HTTP/1.1\r\n", without_file)
         self.assertNotIn(b"expected", without)
         for one in (without_file, without):
-            self.assertNotIn(b"Lobster-File-Expected", one)
+            self.assertNotIn(b"Honk-File-Expected", one)
 
     @both
     def test_a_wrong_value_is_not_sent(self, kind) -> None:
@@ -175,7 +175,7 @@ class Uploads(Attack):
         with kind(server.url, MARKER) as client:
             for expected in (*wrong, "sha256", good.encode(), 0, False, {}, NO_FILE.value):
                 error = self.fails(
-                    lobsterdb.ConfigError,
+                    honkdb.ConfigError,
                     lambda e=expected: self.put(client, 1, NEW, expected=e),
                 )
                 self.assertIn("leave expected out", str(error))
@@ -188,7 +188,7 @@ class Uploads(Attack):
             server = self.false(silence)
             with kind(server.url, MARKER, write_keys=keys) as client:
                 error = self.fails(
-                    lobsterdb.UnknownOutcomeError,
+                    honkdb.UnknownOutcomeError,
                     lambda c=client: self.put(c, 1, NEW, expected=sha256(OLD)),
                 )
             self.assertNotIn(sha256(OLD), str(error) + repr(vars(error)))

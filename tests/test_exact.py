@@ -5,7 +5,7 @@ from __future__ import annotations
 import unittest
 from decimal import Decimal
 
-import lobsterdb
+import honkdb
 from support import RealServer, both
 
 TYPES = {
@@ -54,7 +54,7 @@ class Exact(unittest.TestCase):
         server = RealServer()
         self.addCleanup(server.close)
         fields = [{"name": name, "type": kind} for name, kind in TYPES.items()]
-        with lobsterdb.Client(server.url, server.token) as client:
+        with honkdb.Client(server.url, server.token) as client:
             client.write([
                 {"op": "keep_history", "days": 30},
                 {"op": "create_collection", "collection": "things", "fields": fields},
@@ -85,7 +85,7 @@ class Exact(unittest.TestCase):
                     self.assertEqual(list(read.types), [TYPES[name]])
 
                     # The value and the type of the answer go back unchanged.
-                    param = lobsterdb.Param(read.types[0], read.rows[0][0])
+                    param = honkdb.Param(read.types[0], read.rows[0][0])
                     for test, v in (("= $v", param), ("in $v", [param])):
                         query = f"things | where {name} {test} | select id, {name}"
                         rows = client.query(query, {"v": v}).rows

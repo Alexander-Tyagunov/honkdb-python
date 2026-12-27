@@ -1,31 +1,31 @@
-# LobsterDB client for Python
+# HonkDB client for Python
 
-The client talks to `lobster serve`. It has a normal and an async interface, and types for a type checker. It needs
+The client talks to `honk serve`. It has a normal and an async interface, and types for a type checker. It needs
 Python 3.11 or later and no other package.
 
 **There is no release yet.** The package is not published, and the names can change until then. The server needs version
-1 of the [HTTP API](https://github.com/Alexander-Tyagunov/LobsterDB/blob/main/docs/api/README.md) and must support its
-header `Lobster-Request-Check`. The client refuses the answers of other servers.
+1 of the [HTTP API](https://github.com/Alexander-Tyagunov/HonkDB/blob/main/docs/api/README.md) and must support its
+header `Honk-Request-Check`. The client refuses the answers of other servers.
 
 ## Query
 
 Make a token with the role `read`, see
-[Tokens](https://github.com/Alexander-Tyagunov/LobsterDB/blob/main/docs/server.md#tokens). The program gets it from your
-store for secrets, here in the variable `LOBSTER_TOKEN`.
+[Tokens](https://github.com/Alexander-Tyagunov/HonkDB/blob/main/docs/server.md#tokens). The program gets it from your
+store for secrets, here in the variable `HONK_TOKEN`.
 
 ```python
 import os
 from decimal import Decimal
 
-import lobsterdb
+import honkdb
 
-with lobsterdb.Client("http://127.0.0.1:7600", os.environ["LOBSTER_TOKEN"]) as db:
+with honkdb.Client("http://127.0.0.1:7600", os.environ["HONK_TOKEN"]) as db:
     try:
         result = db.query(
             "products | where price > $least | sort -price | take 3 | select name, price",
             {"least": Decimal("5.00")},
         )
-    except lobsterdb.LobsterError as error:
+    except honkdb.HonkError as error:
         raise SystemExit(f"No answer: {error}") from None
     for name, price in result:
         print(name, price)
@@ -49,14 +49,14 @@ lost. This needs a token with the role `write`. **This example changes item 2.**
 ```python
 import os
 
-import lobsterdb
+import honkdb
 
-with lobsterdb.Client("http://127.0.0.1:7600", os.environ["LOBSTER_TOKEN"]) as db:
+with honkdb.Client("http://127.0.0.1:7600", os.environ["HONK_TOKEN"]) as db:
     try:
         db.edit("items", 2, ["quantity"], lambda item: {"quantity": item["quantity"] + 1})
-    except lobsterdb.UnknownOutcomeError:
+    except honkdb.UnknownOutcomeError:
         raise SystemExit("Saved or not: look before you do it again") from None
-    except lobsterdb.LobsterError as error:
+    except honkdb.HonkError as error:
         raise SystemExit(f"Not saved: {error}") from None
     print("item 2 has one more")
 ```
@@ -78,7 +78,7 @@ import os
 from decimal import Decimal
 from typing import Any
 
-import lobsterdb
+import honkdb
 
 price = Decimal("24.50")
 changes: list[dict[str, Any]] = [
@@ -86,15 +86,15 @@ changes: list[dict[str, Any]] = [
     {"op": "update", "collection": "products", "id": 1, "record": {"price": price}},
     {"op": "delete", "collection": "items", "id": 1},
 ]
-with lobsterdb.Client("http://127.0.0.1:7600", os.environ["LOBSTER_TOKEN"]) as db:
+with honkdb.Client("http://127.0.0.1:7600", os.environ["HONK_TOKEN"]) as db:
     try:
         preview = db.dry_run(changes)
         for record in preview.records:
             print(record["id"], record["before"], "->", record["after"])
         saved = db.write(changes, reason="new prices")
-    except lobsterdb.UnknownOutcomeError:
+    except honkdb.UnknownOutcomeError:
         raise SystemExit("Saved or not: look before you send it again") from None
-    except lobsterdb.LobsterError as error:
+    except honkdb.HonkError as error:
         raise SystemExit(f"Not saved: {error}") from None
     print("the new product has the id", saved.inserted_ids[0])
 ```
@@ -126,15 +126,15 @@ key](docs/guide.md#send-a-write-again-with-a-key).
   and limits
 - [Compatibility](COMPATIBILITY.md): which versions the tests ran with, and what is not tested
 - [Changes](CHANGELOG.md)
-- [HTTP API](https://github.com/Alexander-Tyagunov/LobsterDB/blob/main/docs/api/README.md) and [query
-  language](https://github.com/Alexander-Tyagunov/LobsterDB/blob/main/docs/lobsterquery.md) of LobsterDB
+- [HTTP API](https://github.com/Alexander-Tyagunov/HonkDB/blob/main/docs/api/README.md) and [query
+  language](https://github.com/Alexander-Tyagunov/HonkDB/blob/main/docs/honkquery.md) of HonkDB
 
 ## Check a change
 
 This needs `openssl`, the tools of [requirements-build.txt](requirements-build.txt) and
-[requirements-dev.txt](requirements-dev.txt) and the program `lobster`, which `cargo build --release -p lobster-cli`
-makes in the repository of LobsterDB. The script installs nothing and downloads nothing.
+[requirements-dev.txt](requirements-dev.txt) and the program `honk`, which `cargo build --release -p honk-cli`
+makes in the repository of HonkDB. The script installs nothing and downloads nothing.
 
 ```bash
-sh scripts/check.sh ../LobsterDB/target/release/lobster
+sh scripts/check.sh ../HonkDB/target/release/honk
 ```

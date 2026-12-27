@@ -1,11 +1,11 @@
 import os
 from pathlib import Path
 
-import lobsterdb
+import honkdb
 
-db = lobsterdb.Client(
+db = honkdb.Client(
     "https://db.example.com:7600",
-    Path(os.environ["LOBSTER_TOKEN_FILE"]).read_text().strip(),
+    Path(os.environ["HONK_TOKEN_FILE"]).read_text().strip(),
     ca="company-ca.pem",
     timeout=10,
     connect_timeout=2,
@@ -14,5 +14,5 @@ db = lobsterdb.Client(
 with db:
     try:
         print(db.query("products | agg count()").rows[0][0], "products")
-    except lobsterdb.LobsterError as error:
+    except honkdb.HonkError as error:
         raise SystemExit(f"No answer: {error}") from None

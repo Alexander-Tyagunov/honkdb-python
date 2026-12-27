@@ -10,17 +10,17 @@ import socket
 import time
 import unittest
 
-import lobsterdb
-from lobsterdb import ProtocolError
-from lobsterdb._decode import MAX_DEPTH, problem_of, read_json
-from lobsterdb._http import Answer
+import honkdb
+from honkdb import ProtocolError
+from honkdb._decode import MAX_DEPTH, problem_of, read_json
+from honkdb._http import Answer
 from support import MARKER, Attack, both, check_of
 
 MAX_VALUES = 2_000_000
-ROUNDS = int(os.environ.get("LOBSTER_ROUNDS", "20000"))
-SEED = int(os.environ.get("LOBSTER_SEED", "1"))
+ROUNDS = int(os.environ.get("HONK_ROUNDS", "20000"))
+SEED = int(os.environ.get("HONK_SEED", "1"))
 CHECK = "0123456789abcdef" * 2
-CHECK_LINE = f"Lobster-Request-Check: {CHECK}\r\n".encode()
+CHECK_LINE = f"Honk-Request-Check: {CHECK}\r\n".encode()
 FIRST = b"HTTP/1.1 200 OK\r\n" + CHECK_LINE
 LENGTH = b"Content-Length: 5\r\n"
 CHUNKED = b"Transfer-Encoding: chunked\r\n"
@@ -160,7 +160,7 @@ class Parser(Attack):
             CHUNKED + b"\r\n%x\r\n%s\r\n0\r\n\r\n",
         ):
             head = b"HTTP/1.1 400 No\r\nContent-Type: application/json\r\n"
-            head += b"Lobster-Api-Version: 1\r\nLobster-Request-Check: %s\r\n"
+            head += b"Honk-Api-Version: 1\r\nHonk-Request-Check: %s\r\n"
             answers.append(
                 lambda check, text, start=head + coding: start % (check, len(text), text)
             )
@@ -182,7 +182,7 @@ class Parser(Attack):
         server = self.false(reply, extra=rest, has_check=False)
         with kind(server.url, MARKER) as client:
             for count in range(1, len(jobs) + 1):
-                error = self.fails(lobsterdb.RequestError, lambda: client.query("x"))
+                error = self.fails(honkdb.RequestError, lambda: client.query("x"))
                 self.assertEqual(error.server_message().message, str(1000 + count))
         # The answers in chunks are not usual, so each one closes its connection.
         self.assertEqual(server.connections, size - 1)

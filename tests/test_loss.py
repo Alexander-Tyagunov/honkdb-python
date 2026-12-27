@@ -13,7 +13,7 @@ import tracemalloc
 import unittest
 from decimal import Decimal
 
-import lobsterdb
+import honkdb
 from support import MARKER, OK, Attack, answer, both
 
 SAVED = answer({"committed": True, "inserted_ids": [], "change": 2})
@@ -115,7 +115,7 @@ class Loss(Attack):
                 lambda: client.write([{**record, "record": {"v": make()}}]),
                 lambda: client.dry_run([{**record, "record": {"v": {"a": [make()]}}}]),
             ):
-                error = self.fails(lobsterdb.ConfigError, call)
+                error = self.fails(honkdb.ConfigError, call)
                 self.assertIn(text, str(error))
                 self.assertNotIn("2026", str(error))
         self.assertEqual(server.requests, [])
@@ -194,7 +194,7 @@ class Loss(Attack):
             client.query("things", {"v": moment})
             # The client asked one time, and sent the copy.
             self.assertEqual(moment.texts, texts[1:])
-            self.fails(lobsterdb.ConfigError, lambda: client.query("things", {"v": moment}))
+            self.fails(honkdb.ConfigError, lambda: client.query("things", {"v": moment}))
         [request] = server.requests
         self.assertIn(b'"value":"2026-01-02T03:00:00Z"', request)
 
@@ -234,8 +234,8 @@ class Loss(Attack):
         self.assertEqual(len(twice), 2)
         change = {"op": "insert", "collection": "a", "record": twice}
         with kind(server.url, MARKER) as client:
-            self.fails(lobsterdb.ConfigError, lambda: client.query("things", twice))
-            self.fails(lobsterdb.ConfigError, lambda: client.write([change]))
+            self.fails(honkdb.ConfigError, lambda: client.query("things", twice))
+            self.fails(honkdb.ConfigError, lambda: client.write([change]))
             client.write([{**change, "record": collections.OrderedDict(b=1, a=2)}])
         self.assertIn(b'"record":{"b":1,"a":2}', server.requests[0])
 
@@ -258,7 +258,7 @@ class Loss(Attack):
                 client.upload_file("a", 1, "f", name="n", content=content)
             for wrong in (numbers, "a", [1], Half()):
                 self.fails(
-                    lobsterdb.ConfigError,
+                    honkdb.ConfigError,
                     lambda c=wrong: client.upload_file("a", 1, "f", name="n", content=c),
                 )
         self.assertEqual(len(server.requests), len(contents))
@@ -281,7 +281,7 @@ class Loss(Attack):
                 tracemalloc.start()
                 try:
                     send(content)
-                except lobsterdb.ConfigError as error:
+                except honkdb.ConfigError as error:
                     # Not ``fails``, because it makes a text of each variable.
                     code = error.code
                 finally:
@@ -291,11 +291,11 @@ class Loss(Attack):
                 self.assertLess(peak, 1 << 20)
             # The client does not hold the buffer after the call, so it can change its size.
             own = bytearray(most + 1)
-            self.fails(lobsterdb.ConfigError, lambda: send(own))
+            self.fails(honkdb.ConfigError, lambda: send(own))
             own.clear()
             closed = memoryview(b"data")
             closed.release()
-            self.fails(lobsterdb.ConfigError, lambda: send(closed))
+            self.fails(honkdb.ConfigError, lambda: send(closed))
 
             class Refuses(bytes):
                 def __buffer__(self, _: int) -> memoryview:
@@ -303,7 +303,7 @@ class Loss(Attack):
 
             # Python 3.11 does not call this method.
             if sys.version_info >= (3, 12):
-                self.fails(lobsterdb.ConfigError, lambda: send(Refuses(b"data")))
+                self.fails(honkdb.ConfigError, lambda: send(Refuses(b"data")))
         self.assertEqual(server.requests, [])
 
 

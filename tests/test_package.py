@@ -30,7 +30,7 @@ FILES = [
     "py.typed",
 ]
 # A token, a private key, and the folder of a person.
-PRIVATE = re.compile(r"lob_[0-9a-f]{8}|BEGIN [A-Z ]*PRIVATE|/Users/|/home/|[A-Z]:\\Users")
+PRIVATE = re.compile(r"hnk_[0-9a-f]{8}|BEGIN [A-Z ]*PRIVATE|/Users/|/home/|[A-Z]:\\Users")
 
 with (programs.PACKAGE / "pyproject.toml").open("rb") as file:
     SETTINGS = tomllib.load(file)
@@ -41,17 +41,17 @@ class Package(unittest.TestCase):
     def test_bld_06_the_files_are_these(self) -> None:
         found = [path for path in SOURCE.rglob("*") if path.is_file()]
         names = [
-            str(path.relative_to(SOURCE / "lobsterdb"))
+            str(path.relative_to(SOURCE / "honkdb"))
             for path in found
             if "__pycache__" not in path.parts and ".egg-info" not in str(path)
         ]
         self.assertEqual(sorted(names), FILES)
 
     def test_bld_06_no_file_has_private_data(self) -> None:
-        for name in ("lob_" + "0" * 64, "-----BEGIN EC " + "PRIVATE KEY", "/Users/a"):
+        for name in ("hnk_" + "0" * 64, "-----BEGIN EC " + "PRIVATE KEY", "/Users/a"):
             self.assertRegex(name, PRIVATE)
         for name in FILES:
-            self.assertNotRegex((SOURCE / "lobsterdb" / name).read_text(), PRIVATE, name)
+            self.assertNotRegex((SOURCE / "honkdb" / name).read_text(), PRIVATE, name)
 
     def test_bld_01_it_needs_only_python(self) -> None:
         project = SETTINGS["project"]
@@ -74,7 +74,7 @@ class Package(unittest.TestCase):
     def test_the_modules_that_it_uses(self) -> None:
         used = set()
         for name in FILES[:-1]:
-            tree = ast.parse((SOURCE / "lobsterdb" / name).read_text())
+            tree = ast.parse((SOURCE / "honkdb" / name).read_text())
             for node in ast.walk(tree):
                 if isinstance(node, ast.Import):
                     used |= {part.name for part in node.names}

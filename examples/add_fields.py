@@ -1,6 +1,6 @@
 import os
 
-import lobsterdb
+import honkdb
 
 change = {
     "op": "add_fields",
@@ -8,7 +8,7 @@ change = {
     "fields": [{"name": "language", "type": "string"}],
     "fill": {"language": "en"},
 }
-with lobsterdb.Client("http://127.0.0.1:7600", os.environ["LOBSTER_TOKEN"]) as db:
+with honkdb.Client("http://127.0.0.1:7600", os.environ["HONK_TOKEN"]) as db:
     try:
         tried = db.dry_run([change])
         if not tried.added_fields:
@@ -22,8 +22,8 @@ with lobsterdb.Client("http://127.0.0.1:7600", os.environ["LOBSTER_TOKEN"]) as d
             if any(roles):
                 raise SystemExit("Roles of the database could use the field: ask a person")
         db.write([change], reason="the language of a customer")
-    except lobsterdb.UnknownOutcomeError:
+    except honkdb.UnknownOutcomeError:
         raise SystemExit("Saved or not: look before you send it again") from None
-    except lobsterdb.LobsterError as error:
+    except honkdb.HonkError as error:
         raise SystemExit(f"Not saved: {error}") from None
     print("saved")

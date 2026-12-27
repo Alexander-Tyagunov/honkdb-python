@@ -10,10 +10,10 @@ import unittest
 from collections.abc import Generator
 from unittest import mock
 
-import lobsterdb
-from lobsterdb import _decode
-from lobsterdb._decode import MAX_DEPTH, problem_of
-from lobsterdb._http import Answer
+import honkdb
+from honkdb import _decode
+from honkdb._decode import MAX_DEPTH, problem_of
+from honkdb._http import Answer
 from support import MARKER, WRITE, Attack, answer, both, result
 
 SIZE = 4 << 20
@@ -87,17 +87,17 @@ class Cost(Attack):
             with kind(self.false(answer(body % (sign + b"7" * 1000))).url, MARKER) as client:
                 self.assertEqual(client.query("things").rows, [[int(sign + b"7" * 1000)]])
             with kind(self.false(answer(body % (sign + b"7" * 1001))).url, MARKER) as client:
-                self.fails(lobsterdb.ProtocolError, lambda c=client: c.query("things"))
+                self.fails(honkdb.ProtocolError, lambda c=client: c.query("things"))
 
     @both
     def test_a_long_error_has_only_its_status(self, kind) -> None:
         for size, code in ((200 << 10, "invalid_query"), (300 << 10, "request_refused")):
             body = {"error": {"code": "invalid_query", "message": "x" * size}}
             with kind(self.false(answer(body, 400)).url, MARKER) as client:
-                error = self.fails(lobsterdb.RequestError, lambda c=client: c.query("things"))
+                error = self.fails(honkdb.RequestError, lambda c=client: c.query("things"))
                 self.assertEqual((error.code, error.status), (code, 400))
                 # Without a clear error, nobody knows if the write is saved.
-                kinds = lobsterdb.RequestError, lobsterdb.UnknownOutcomeError
+                kinds = honkdb.RequestError, honkdb.UnknownOutcomeError
                 self.fails(kinds[code == "request_refused"], lambda c=client: c.write(WRITE))
 
 
@@ -115,8 +115,8 @@ class TimeLimit(Attack):
             mock.patch.object(_decode, "_steps", endless),
             kind(server.url, MARKER, timeout=0.5) as client,
         ):
-            self.fails(lobsterdb.RequestTimeout, lambda: client.query("things"))
-            error = self.fails(lobsterdb.UnknownOutcomeError, lambda: client.write(WRITE))
+            self.fails(honkdb.RequestTimeout, lambda: client.query("things"))
+            error = self.fails(honkdb.UnknownOutcomeError, lambda: client.write(WRITE))
             self.assertEqual(error.reason, "timeout")
         self.assertEqual(len(server.requests), 2)
 
@@ -125,12 +125,12 @@ class TimeLimit(Attack):
 
         async def run() -> int:
             count = 0
-            async with lobsterdb.AsyncClient(server.url, MARKER, timeout=0.5) as client:
+            async with honkdb.AsyncClient(server.url, MARKER, timeout=0.5) as client:
                 query = asyncio.create_task(client.query("things"))
                 while not query.done():
                     await asyncio.sleep(0)
                     count += checking
-                self.assertIsInstance(query.exception(), lobsterdb.RequestTimeout)
+                self.assertIsInstance(query.exception(), honkdb.RequestTimeout)
             return count
 
         checking = False

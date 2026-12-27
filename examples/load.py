@@ -1,7 +1,7 @@
 import os
 
-import lobsterdb
-from lobsterdb import Ref
+import honkdb
+from honkdb import Ref
 
 create = {
     "collection": "staff",
@@ -11,13 +11,13 @@ changes = [
     {"op": "insert", "collection": "staff", "ref": "ada", "record": {"name": "Ada"}},
     {"op": "insert", "collection": "staff", "record": {"name": "Bo", "boss": Ref("ada")}},
 ]
-with lobsterdb.Client("http://127.0.0.1:7600", os.environ["LOBSTER_TOKEN"]) as db:
+with honkdb.Client("http://127.0.0.1:7600", os.environ["HONK_TOKEN"]) as db:
     try:
         db.dry_run_load(changes, create=create)
         saved = db.load(changes, create=create, reason="the staff list")
-    except lobsterdb.UnknownOutcomeError:
+    except honkdb.UnknownOutcomeError:
         raise SystemExit("Saved or not: look before you send it again") from None
-    except lobsterdb.LobsterError as error:
+    except honkdb.HonkError as error:
         raise SystemExit(f"Nothing was saved: {error}") from None
     print(saved.inserted, "records")
     for row in db.query("staff | sort id | select name, boss.name"):

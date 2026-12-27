@@ -1,10 +1,10 @@
 import os
 import sys
 
-import lobsterdb
+import honkdb
 
 change = {"op": "rename_field", "collection": "customers", "field": "language", "to": "speaks"}
-with lobsterdb.Client("http://127.0.0.1:7600", os.environ["LOBSTER_TOKEN"]) as db:
+with honkdb.Client("http://127.0.0.1:7600", os.environ["HONK_TOKEN"]) as db:
     try:
         tried = db.dry_run([change])
         if not tried.renamed:
@@ -19,7 +19,7 @@ with lobsterdb.Client("http://127.0.0.1:7600", os.environ["LOBSTER_TOKEN"]) as d
             print("saved")
         else:
             print("Nothing is saved yet. To save it, add the word save")
-    except lobsterdb.UnknownOutcomeError:
+    except honkdb.UnknownOutcomeError:
         raise SystemExit("Saved or not: look before you send it again") from None
-    except lobsterdb.LobsterError as error:
+    except honkdb.HonkError as error:
         raise SystemExit(f"Not saved: {error}") from None

@@ -29,7 +29,7 @@ from ._settings import check_time
 Change = Callable[[dict[str, Any]], Mapping[str, Any] | None]
 
 MAX_RUNS = 5
-# LobsterQuery has no quotes for a name, so only these texts can go into a query. The list has each
+# HonkQuery has no quotes for a name, so only these texts can go into a query. The list has each
 # control character and each white space of Unicode. The server decides about all other letters.
 _NAME = re.compile(
     r"(?![0-9])[^\x00-/:-@\[-^`{-\xa0"

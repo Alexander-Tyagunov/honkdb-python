@@ -6,8 +6,8 @@ import json
 import re
 import unittest
 
-import lobsterdb
-from lobsterdb import Ref, _requests
+import honkdb
+from honkdb import Ref, _requests
 from support import MARKER, Attack, RealServer, answer, both
 
 INSERT = {"op": "insert", "collection": "people", "ref": "t1", "record": {"name": "Ada"}}
@@ -19,7 +19,7 @@ CREATE = {"collection": "people", "fields": [{"name": "name", "type": "string"}]
 COUNTS = {"inserted": 2, "updated": 1, "deleted": 1}
 SAVED = {"committed": True, "change": 41, **COUNTS, "refs": {"t1": "981", "t2": "982"}}
 TRIED = {"committed": False, "dry_run": True, **COUNTS}
-REPLAYED = "Lobster-Replayed: yes"
+REPLAYED = "Honk-Replayed: yes"
 INFO = {"version": "0.2.0", "idempotency": {"seconds": 3600}}
 
 
@@ -92,7 +92,7 @@ class Load(Attack):
             self.assertEqual(client.load(changes).refs, wanted)
         for refs in ({"t3": "1"}, {"t1": "0"}, {"t1": 981}, {"t1": "x"}, ["981"], None):
             client, server = self.client(kind, answer(SAVED | {"refs": refs}))
-            error = self.fails(lobsterdb.UnknownOutcomeError, lambda c=client: c.load(CHANGES))
+            error = self.fails(honkdb.UnknownOutcomeError, lambda c=client: c.load(CHANGES))
             self.assertEqual(error.reason, "invalid_answer")
             self.assertEqual(len(server.requests), 1)
 
@@ -104,25 +104,25 @@ class Load(Attack):
         wrong += [SAVED | {"change": "41"}, SAVED | {"inserted": True}]
         for body in wrong:
             client, server = self.client(kind, answer(body))
-            self.fails(lobsterdb.UnknownOutcomeError, lambda c=client: c.load(CHANGES))
+            self.fails(honkdb.UnknownOutcomeError, lambda c=client: c.load(CHANGES))
             self.assertEqual(len(server.requests), 1)
         for body in (TRIED | {"inserted": 1}, TRIED | {"deleted": None}):
             client, _ = self.client(kind, answer(body))
-            self.fails(lobsterdb.ProtocolError, lambda c=client: c.dry_run_load(CHANGES))
+            self.fails(honkdb.ProtocolError, lambda c=client: c.dry_run_load(CHANGES))
         # A server that does not know the member would have saved the load.
         for body in (SAVED, TRIED | {"committed": True}, TRIED | {"dry_run": False}, {}):
             client, _ = self.client(kind, answer(body))
             error = self.fails(
-                lobsterdb.UnknownOutcomeError, lambda c=client: c.dry_run_load(CHANGES)
+                honkdb.UnknownOutcomeError, lambda c=client: c.dry_run_load(CHANGES)
             )
             self.assertEqual(error.reason, "invalid_answer")
 
     @both
     def test_a_lost_answer(self, kind) -> None:
         client, server = self.client(kind, None)
-        self.fails(lobsterdb.UnknownOutcomeError, lambda: client.load(CHANGES))
+        self.fails(honkdb.UnknownOutcomeError, lambda: client.load(CHANGES))
         self.assertEqual(len(server.requests), 1)
-        self.fails(lobsterdb.ConnectionFailed, lambda: client.dry_run_load(CHANGES))
+        self.fails(honkdb.ConnectionFailed, lambda: client.dry_run_load(CHANGES))
         self.assertEqual(len(server.requests), 2)
 
     @both
@@ -145,7 +145,7 @@ class Load(Attack):
         secret = "Ada"
         body = {"error": {"code": "not_unique", "message": secret, "position": 3}}
         client, _ = self.client(kind, answer(body, 409))
-        error = self.fails(lobsterdb.RequestError, lambda: client.load(CHANGES))
+        error = self.fails(honkdb.RequestError, lambda: client.load(CHANGES))
         self.assertEqual((error.code, error.server_message().position), ("not_unique", 3))
         self.assertNotIn(secret, str(error) + repr(error))
 
@@ -155,13 +155,13 @@ class Load(Attack):
         for create in (None, {}, [], "people", CREATE | {"reuse_names": []}):
             for call in (client.load, client.dry_run_load):
                 error = self.fails(
-                    lobsterdb.ConfigError, lambda c=call, m=create: c(CHANGES, create=m)
+                    honkdb.ConfigError, lambda c=call, m=create: c(CHANGES, create=m)
                 )
                 self.assertIn("create", str(error))
         for ref in (None, "", " ", 1):
             for call in (client.load, client.dry_run_load, client.write):
                 error = self.fails(
-                    lobsterdb.ConfigError, lambda c=call, r=ref: c([INSERT | {"ref": r}])
+                    honkdb.ConfigError, lambda c=call, r=ref: c([INSERT | {"ref": r}])
                 )
                 self.assertIn("in change 1, ref", str(error))
         for change in (
@@ -170,13 +170,13 @@ class Load(Attack):
             INSERT | {"record": {"x": object()}},
             INSERT | {"record": {"x": float("nan")}},
         ):
-            self.fails(lobsterdb.ConfigError, lambda c=change: client.load([c]))
-        self.fails(lobsterdb.ConfigError, lambda: client.load(INSERT))
+            self.fails(honkdb.ConfigError, lambda c=change: client.load([c]))
+        self.fails(honkdb.ConfigError, lambda: client.load(INSERT))
         self.assertEqual(server.requests, [])
 
     def test_a_wrong_label(self) -> None:
         for label in (None, "", 1):
-            with self.assertRaises(lobsterdb.ConfigError):
+            with self.assertRaises(honkdb.ConfigError):
                 Ref(label)
         self.assertNotIn("t1", repr(Ref("t1")))
 
@@ -184,7 +184,7 @@ class Load(Attack):
     def test_too_large(self, kind) -> None:
         client, server = self.client(kind, answer(SAVED))
         long = INSERT | {"record": {"name": "a" * (4 << 20)}}
-        error = self.fails(lobsterdb.ConfigError, lambda: client.load([DELETE, long]))
+        error = self.fails(honkdb.ConfigError, lambda: client.load([DELETE, long]))
         self.assertEqual(error.code, "too_large")
         self.assertIn("line 3", str(error))
         most, _requests.MAX_LOAD = _requests.MAX_LOAD, 1000
@@ -194,10 +194,10 @@ class Load(Attack):
                 text = "a" * (1000 - size + more)
                 change = {"op": "insert", "collection": "p", "record": {"t": text}}
                 if more:
-                    error = self.fails(lobsterdb.ConfigError, lambda c=change: client.load([c]))
+                    error = self.fails(honkdb.ConfigError, lambda c=change: client.load([c]))
                     self.assertEqual(error.code, "too_large")
                 else:
-                    self.fails(lobsterdb.UnknownOutcomeError, lambda c=change: client.load([c]))
+                    self.fails(honkdb.UnknownOutcomeError, lambda c=change: client.load([c]))
         finally:
             _requests.MAX_LOAD = most
         self.assertEqual([len(body_of(one)) for one in server.requests], [1000])
@@ -222,7 +222,7 @@ class RealLoad(unittest.TestCase):
         people = [INSERT, LINKED | {"record": {"name": "Bo", "boss": Ref("t1")}}]
         with kind(server.url, server.token, write_keys=True) as client:
             self.assertEqual(client.dry_run_load(people, create=create).inserted, 2)
-            with self.assertRaises(lobsterdb.RequestError):
+            with self.assertRaises(honkdb.RequestError):
                 client.query("people")
             result = client.load(people, create=create, reason="import")
             self.assertEqual(result.refs.keys(), {"t1", "t2"})
@@ -230,7 +230,7 @@ class RealLoad(unittest.TestCase):
             ids = [result.refs["t1"], result.refs["t2"]]
             self.assertEqual(rows, [[ids[0], "Ada", None], [ids[1], "Bo", "Ada"]])
             wrong = [INSERT, DELETE | {"id": 999_999}]
-            with self.assertRaises(lobsterdb.RequestError) as caught:
+            with self.assertRaises(honkdb.RequestError) as caught:
                 client.load(wrong)
             self.assertEqual(caught.exception.server_message().position, 3)
             self.assertEqual(client.query("people | agg count()").rows, [[2]])
@@ -243,7 +243,7 @@ class RealLoad(unittest.TestCase):
         text = "a" * 100_000
         changes = [{"op": "insert", "collection": "nothing", "record": {"t": text}}] * 80
         with kind(server.url, server.token) as client:
-            with self.assertRaises(lobsterdb.RequestError) as caught:
+            with self.assertRaises(honkdb.RequestError) as caught:
                 client.load([{"op": "create_index"}, *changes])
             self.assertEqual(caught.exception.server_message().position, 2)
             self.assertEqual(client.info().load_bytes, client.info().other["limits"]["load_bytes"])

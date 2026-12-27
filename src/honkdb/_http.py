@@ -19,14 +19,14 @@ _SHORT = 1 << 16
 CHECK_FAILED = "request_check_failed"
 _CHECK_DETAIL = (
     "the answer does not have the value of this request. "
-    "The server must support Lobster-Request-Check"
+    "The server must support Honk-Request-Check"
 )
 _STATUS = re.compile(rb"HTTP/1\.1 ([1-5][0-9]{2})(?: [\t\x20-\x7e\x80-\xff]*)?")
 _NAME = re.compile(rb"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
 _VALUE = re.compile(rb"[\t\x20-\x7e\x80-\xff]*")
 _LENGTH = re.compile(rb"[0-9]{1,15}")
 _CHUNK = re.compile(rb"([0-9A-Fa-f]{1,8})[ \t]*(?:;[\t\x20-\x7e]*)?")
-# The headers of the contract without those of LobsterDB, and those that a proxy for TLS adds.
+# The headers of the contract without those of HonkDB, and those that a proxy for TLS adds.
 _USUAL = {
     b"cache-control",
     b"connection",
@@ -46,13 +46,13 @@ _USUAL = {
     b"x-content-type-options",
 }
 _KEEP_ALIVE = re.compile(rb"timeout=[0-9]{1,5}(?:, ?max=[0-9]{1,5})?", re.IGNORECASE)
-_CHECK = b"lobster-request-check"
+_CHECK = b"honk-request-check"
 _SINGLE = {
     b"content-length",
     b"transfer-encoding",
     b"content-type",
     b"content-encoding",
-    b"lobster-file-sha256",
+    b"honk-file-sha256",
 }
 
 
@@ -178,7 +178,7 @@ class Answer:
         if is_double:
             raise _wrong("the answer has a header two times")
         self.status, self.headers = int(status[1]), headers
-        # After any answer that LobsterDB does not send, the connection closes.
+        # After any answer that HonkDB does not send, the connection closes.
         self.can_reuse = len(self.headers) == len(lines) and self._is_usual()
         self._body_starts()
         return True
@@ -188,10 +188,10 @@ class Answer:
             self._early == 0
             and self.headers.get(b"connection", b"keep-alive").lower() == b"keep-alive"
             and _KEEP_ALIVE.fullmatch(self.headers.get(b"keep-alive", b"timeout=5")) is not None
-            and self.headers.get(b"lobster-api-version") == b"1"
+            and self.headers.get(b"honk-api-version") == b"1"
             and b"content-length" in self.headers
             # A later server can have more headers of its own. They say nothing about the borders.
-            and all(name in _USUAL or name.startswith(b"lobster-") for name in self.headers)
+            and all(name in _USUAL or name.startswith(b"honk-") for name in self.headers)
         )
 
     def _body_starts(self) -> None:
