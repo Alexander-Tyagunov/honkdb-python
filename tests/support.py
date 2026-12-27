@@ -185,6 +185,9 @@ class FalseServer:
             self._listener.shutdown(socket.SHUT_RDWR)
         self._listener.close()
         for connection in self._open:
+            # On Linux, a thread that waits for data keeps the connection open without this.
+            with contextlib.suppress(OSError):
+                connection.shutdown(socket.SHUT_RDWR)
             connection.close()
 
 
