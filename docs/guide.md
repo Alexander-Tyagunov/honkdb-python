@@ -1112,6 +1112,9 @@ did you mean 'price'?
   ends with a `ConfigError` with the code `other_process`, or with an `UnknownOutcomeError` when a write was already
   sent. New calls work in the copy with connections of their own. An `AsyncClient` belongs to one event loop, so the
   copy needs a new one.
+- **From Python 3.14, an event loop does not go on in a copy that began while it was running.** `asyncio.run` can wait
+  there for ever, also without this client. The first process goes on as usual, and the copy sends nothing. A copy that
+  you make in a function for a signal must end itself with `os._exit`, or start another program.
 - With asyncio, an error in a function for a signal can end the whole event loop. Then `asyncio.run` raises it, and not
   the call. A write that was already sent can be saved.
 
