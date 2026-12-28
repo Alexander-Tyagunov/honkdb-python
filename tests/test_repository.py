@@ -39,6 +39,8 @@ def files() -> list[Path]:
         path
         for path in found
         if path.is_file()
+        # The banner of the README is a picture and has no text.
+        and path.name != "banner.webp"
         and not MADE & set(path.relative_to(programs.PACKAGE).parts)
         and ".egg-info" not in str(path)
     )
