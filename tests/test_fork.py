@@ -6,6 +6,7 @@ Only the first process goes on with the call. The copy must not touch its connec
 import asyncio
 import contextlib
 import hashlib
+import logging
 import os
 import random
 import resource
@@ -30,6 +31,8 @@ NAME = "Content-Disposition: attachment; filename*=UTF-8''a.txt"
 FILE = answer(b"x" * 300_000, 200, NAME, kind="application/octet-stream")
 RECORD = answer(result([["1", "1"]], "int", "int", columns=["id", "n"]))
 
+WAITS = "the copy waits"
+
 
 def is_write(request: bytes) -> bool:
     return request.startswith(b"POST /v1/write ")
@@ -48,6 +51,7 @@ class Fork(Attack):
 
     def setUp(self) -> None:
         self.copy = 0
+        self.can_wait = False
         self.main = threading.main_thread().ident
         self.addCleanup(signal.signal, signal.SIGUSR1, signal.signal(signal.SIGUSR1, self.fork))
         found = warnings.catch_warnings()
@@ -63,8 +67,13 @@ class Fork(Attack):
         if self.copy == -1:
             sys.settrace(None)
             # The copy must not live for ever when a test fails.
-            signal.signal(signal.SIGALRM, signal.SIG_DFL)
-            signal.alarm(20)
+            signal.signal(signal.SIGALRM, self.stop if self.can_wait else signal.SIG_DFL)
+            signal.alarm(1 if self.can_wait else 20)
+
+    def stop(self, *_: object) -> None:
+        """Ends a copy that waits for ever, and tells it to the first process."""
+        os.write(self.start, WAITS.encode())
+        os._exit(0)
 
     def signal(self) -> None:
         signal.pthread_kill(self.main, signal.SIGUSR1)
@@ -73,6 +82,7 @@ class Fork(Attack):
         """Runs it, and returns what the first process and its copy got."""
         self.copy = 0
         end, start = os.pipe()
+        self.start = start
         try:
             text = f"value {action()}"
         except BaseException as error:
@@ -370,6 +380,15 @@ class Fork(Attack):
         self.assertEqual(len(self.writes(server)), 1)
 
     def test_the_async_client(self) -> None:
+        # From Python 3.14, asyncio runs no task in a copy of a running loop, and the copy waits for
+        # ever. This is so without the client too.
+        self.can_wait = sys.version_info >= (3, 14)
+        if self.can_wait:
+            # In the copy, asyncio logs each task that it does not run.
+            logger = logging.getLogger("asyncio")
+            self.addCleanup(logger.setLevel, logger.level)
+            logger.setLevel(logging.CRITICAL + 1)
+
         def reply(request: bytes, _: int) -> bytes:
             if not is_write(request):
                 return INFO
@@ -388,7 +407,9 @@ class Fork(Attack):
                 first, other = self.both(lambda run=run: asyncio.run(run()))
                 self.assertEqual(first, "value 2")
                 self.assertNotIn("value", other)
+            # The copies sent nothing, also not while they waited.
             self.assertEqual(len(self.writes(server)), 3)
+            self.assertEqual(server.connections, 3)
 
 
 if __name__ == "__main__":
