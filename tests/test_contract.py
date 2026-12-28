@@ -192,6 +192,7 @@ class Contract(Attack):
             "history": (lambda c: c.history(), 3),
             "download": (lambda c: c.download_file("a", 1, "f"), 3),
             "recall": (lambda c: c.recall(), 3),
+            "content": (lambda c: c.content("pages"), 3),
             "try_pattern": (lambda c: c.try_pattern("a"), 3),
             "schema": (lambda c: c.schema(), 3),
             "export": (lambda c: c.export("things"), 3),
@@ -442,6 +443,7 @@ class Contract(Attack):
             "download_file": _requests.download_file("a", 1, "f"),
             "describe": _requests.describe(),
             "info": _requests.info(),
+            "content": _requests.content("pages", None),
             "backup": _requests.backup(),
             "is_up": _requests.is_up("health"),
             "key_time": _requests.key_time("write"),
@@ -481,6 +483,7 @@ class Contract(Attack):
             "schema": ["/v1/schema"],
             "export": ["/v1/export"],
             "load": ["/v1/load"],
+            "content": ["/v1/content"],
         }
         has = set(itertools.chain(*calls.values()))
         for kind in (honkdb.Client, honkdb.AsyncClient):
@@ -489,8 +492,7 @@ class Contract(Attack):
         # The list can be older than this client, so it says "later" for the newest calls.
         self.assertLessEqual(wanted, has)
         self.assertLessEqual(has - wanted, later)
-        # The client has no call for the content of a website yet.
-        self.assertEqual(later - has, {"/v1/content"})
+        self.assertLessEqual(later, has)
 
 
 if __name__ == "__main__":

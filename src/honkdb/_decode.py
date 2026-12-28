@@ -15,6 +15,7 @@ from ._http import Answer
 from ._model import (
     AddedField,
     BackupResult,
+    ContentResult,
     Download,
     DryRunResult,
     HistoryPage,
@@ -28,6 +29,7 @@ from ._model import (
     PatternResult,
     ProtocolError,
     RecallResult,
+    RecallStep,
     Renamed,
     Result,
     SavedNote,
@@ -61,14 +63,23 @@ _HASH = re.compile(r"[0-9a-f]{64}")
 _CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 _STATES = ("before", "after", "record")
 # The members that a write and a dry run have.
-_BOTH = ("types", "triggers", "added_fields", "second_links", "renamed", "schema_kept", "notes")
+_BOTH = (
+    *("types", "triggers", "added_fields", "second_links"),
+    *("renamed", "schema_kept", "notes", "content"),
+)
 _ONLY_WRITE = ("defaults", "defaults_complete", "note")
 _RENAMES = {"rename_field", "rename_collection"}
 _ONLY_DRY_RUN = ("roles_changed", "outside", "older_versions", "reuse_risk")
 # The members that each note has, and those that some have.
 _NOTE = ("topic", "text", "by", "role", "created", "updated")
 _MORE = ("also", "about", "space", "source", "until")
+_NOTE_PARTS = ("id", "version", "pinned", "links", "record", "cites")
 _LOAD = ("inserted", "updated", "deleted")
+# Each of these changes of the content of a website has one result in the answer.
+_OF_CONTENT = frozenset(
+    "set_type delete_type add_document move_document delete_document restore_document add_blocks "
+    "set_block move_block delete_block publish go_back erase_version".split()
+)
 _COLLECTION = (
     *("name", "access", "memory", "is_filtered", "count"),
     *("fields", "computed", "checks", "unique_together"),
@@ -564,11 +575,15 @@ def _text(body: dict[str, Any], name: str) -> str | None:
 
 
 def _record_id(source: dict[str, Any]) -> int:
+    return _id_in(source, "id")
+
+
+def _id_in(source: dict[str, Any], name: str) -> int:
     try:
-        return _to_id(source.get("id"))
+        return _to_id(source.get(name))
     except ValueError:
         pass
-    raise _wrong(detail="the answer has no valid 'id'")
+    raise _wrong(detail=f"the answer has no valid '{name}'")
 
 
 def _note_version(source: dict[str, Any]) -> int:
@@ -597,6 +612,18 @@ def _saved_notes(body: dict[str, Any], count: int, is_tried: bool) -> list[Saved
     ]
 
 
+def _content(body: dict[str, Any], sent: tuple[str, ...]) -> list[dict[str, Any]] | None:
+    """Reads what the changes of a website did. Without it, a write can still be saved."""
+    count = sum(name in _OF_CONTENT for name in sent)
+    if "content" not in body:
+        return None if count else []
+    found = _list_of(body, "content", dict)
+    # The program could take the id of another document. An operation can also be new.
+    if not count <= len(found) <= len(sent):
+        raise _wrong(detail="the answer has not one result for each change of the content")
+    return [_with_floats(one) for one in found]
+
+
 def write(answer: Answer, sent: tuple[str, ...] = ()) -> WriteResult:
     body = _object(answer, _is_json_in_record)
     if body.get("committed") is not True:
@@ -622,6 +649,7 @@ def write(answer: Answer, sent: tuple[str, ...] = ()) -> WriteResult:
         else None,
         note=_text(body, "note"),
         notes=_saved_notes(body, sent.count("remember"), False),
+        content=_content(body, sent),
         other=_others(body, "committed", "inserted_ids", "change", *_BOTH, *_ONLY_WRITE),
     )
 
@@ -654,6 +682,7 @@ def dry_run(answer: Answer, sent: tuple[str, ...] = ()) -> DryRunResult:
         older_versions=_text(body, "older_versions"),
         reuse_risk=_text(body, "reuse_risk"),
         notes=_saved_notes(body, sent.count("remember"), True),
+        content=_content(body, sent),
         other=_others(body, "committed", "dry_run", "records", "more", *_BOTH, *_ONLY_DRY_RUN),
     )
 
@@ -810,8 +839,41 @@ def recalled(answer: Answer) -> RecallResult:
         notes=notes,
         more=_get(body, "more", int),
         from_others=_get(body, "from_others", int),
-        other=_others(body, "notes", "more", "from_others"),
+        # The server leaves out an empty list.
+        steps=[_step(one, at) for at, one in enumerate(_list_of(body, "steps", dict, []))],
+        other=_others(body, "notes", "more", "from_others", "steps"),
     )
+
+
+def _step(source: dict[str, Any], at: int) -> RecallStep:
+    """Reads one step of a recall. ``at`` is its position."""
+    if ("note" in source) == ("record" in source):
+        raise _wrong(detail="a step has not one note or one record")
+    before = _get(source, "from", int) if "from" in source else None
+    if before is not None and not 0 <= before < at:
+        # A program that follows the steps back must come to an end.
+        raise _wrong(detail="the answer has no valid 'from'")
+    score = source.get("score", 0)
+    if type(score) not in (int, Decimal):
+        raise _wrong(detail="the answer has no valid 'score'")
+    return RecallStep(
+        note=_id_in(source, "note") if "note" in source else None,
+        record=_get(source, "record", str) if "record" in source else None,
+        by=_get(source, "by", str),
+        from_step=before,
+        score=float(score) if "score" in source else None,
+        other=_others(source, "note", "record", "by", "from", "score"),
+    )
+
+
+def content(answer: Answer) -> ContentResult:
+    body = _object(answer)
+    place = _get(body, "next", dict) if body.get("next") is not None else None
+    if place is not None and all(value is None for value in place.values()):
+        # With such a place, a loop would read the same part again.
+        raise _wrong(detail="the answer has no valid 'next'")
+    body = _with_floats(body)
+    return ContentResult(answer=body, next=body.get("next"))
 
 
 def _note_links(source: dict[str, Any]) -> list[int]:
@@ -830,7 +892,9 @@ def _note(source: dict[str, Any]) -> Note:
         version=_note_version(source),
         pinned=_get(source, "pinned", bool, False),
         links=_note_links(source),
-        other=_others(source, "id", "version", "pinned", "links", *_NOTE, *_MORE),
+        record=_id_in(source, "record") if "record" in source else None,
+        cites=_list_of(source, "cites", str, []),
+        other=_others(source, *_NOTE_PARTS, *_NOTE, *_MORE),
         **texts,
     )
 

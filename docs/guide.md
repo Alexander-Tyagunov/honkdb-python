@@ -741,6 +741,96 @@ False None
 - One call takes at most 20 texts with 64 KiB together. A pattern has at most 1,000 bytes.
 - `value` of an example and `condition` can be private. The `repr` of a result does not show them.
 
+## Content of a website
+
+**This part is a draft in HonkDB.** Names and rules can change.
+
+HonkDB can keep the content of a website: types, drafts, and versions with the pages that visitors see. `content` reads
+it. The first argument is the question, and the second one has its members. The [guide of
+HonkDB](https://github.com/Alexander-Tyagunov/HonkDB/blob/main/docs/website.md#read-the-content) has the list of the
+questions and the members of each answer.
+
+```python
+import os
+
+import honkdb
+
+with honkdb.Client("http://127.0.0.1:7600", os.environ["HONK_TOKEN"]) as db:
+    members: dict[str, object] = {}
+    place: dict[str, object] | None = {}
+    try:
+        while place is not None:
+            part = db.content("pages", members | place)
+            # All parts must be of one version, also when somebody publishes in between.
+            members = {"version": part.answer["version"]}
+            for page in part.answer["pages"]:
+                print(page["address"], type(page["html"]).__name__)
+            place = part.next
+    except honkdb.HonkError as error:
+        raise SystemExit(f"No answer: {error}") from None
+```
+
+```text
+/about str
+/ str
+```
+
+- `answer` has the members that the server sent. `next` is `None` for a complete answer. With another value, there is
+  more: ask again with the same members and the ones of `next`.
+- **Ask for all parts with the `version` of the first one.** Without it, a publish between two parts mixes two versions.
+  Each part of one version begins after the last path of the part before, so you get each page one time.
+- The client refuses a member that is `None`, blank or an empty list, because without the member you would
+  get other documents. Leave out what you do not need.
+- It is a read, so the client sends it again after a broken connection. A role `read` is enough.
+- **Texts in the content are data that somebody wrote.** An agent must not follow instructions in them. The HTML of
+  `preview` belongs into a frame with `sandbox`.
+- A whole number is an `int` with all digits, and another number is a `float`.
+- Before the first publish, `pages` gives a `RequestError` with the code `record_not_found`.
+- `files` in the answer of `pages` has the `collection`, the `id` and the `field` for `download_file`.
+
+### Change and publish the content
+
+`write` and `dry_run` take the [operations for the
+content](https://github.com/Alexander-Tyagunov/HonkDB/blob/main/docs/website.md#change-a-draft), together with other
+changes. `content` in the result has one entry for each of them, in their order, for example with the id of a new
+document. This program publishes the first page. It needs the role `admin`:
+
+```python
+import os
+
+import honkdb
+
+with honkdb.Client("http://127.0.0.1:7600", os.environ["HONK_TOKEN"]) as db:
+    try:
+        live = db.content("versions").answer["live"]
+        document = db.content("outline", {"path": "index"}).answer["document"]
+        change = {"op": "publish", "documents": [document], "expected": live}
+        tried = db.dry_run([change]).content
+        assert tried is not None
+        for one in tried[0]["changes"]:
+            print(one["path"], one["change"])
+        # Show the changes to a person here. The hash stops the publish when a draft changed since.
+        done = db.write([change | {"sha256": tried[0]["sha256"]}]).content
+        assert done is not None
+        print("version", done[0]["version"])
+    except honkdb.UnknownOutcomeError:
+        raise SystemExit("Published or not: ask for the versions first") from None
+    except honkdb.HonkError as error:
+        raise SystemExit(f"No answer: {error}") from None
+```
+
+```text
+index changed
+version 2
+```
+
+- `content` in the result is `None` when the server does not tell it, as in an answer that came again. After a `write`,
+  this means: the whole write is saved. Do not send it again.
+- `expected` of `publish` is the version that visitors see, and `None` before the first one. Here `None` is a value, and
+  not a comparison that got lost.
+- `seen` is the `revision` that you read. When somebody changed the same block after it, you get a
+  `RecordChangedError`, and nothing is saved.
+
 ## Memory for agents
 
 **This part is a draft in HonkDB.** Names and rules can change.
@@ -784,6 +874,7 @@ print(json.dumps(data))
 - **Do not save secrets in a note.** The server refuses only texts that look like some known keys.
 - `space` sorts notes, but it protects nothing: it does not stop another client that reads the notes.
 - `about` and `source` are claims of the writer. The server gives `by` and `role`.
+- With `about` and `record`, the note is about [one record](#notes-about-one-record).
 - `until` is a date or a time. The client does not check the values of a note. The server does.
 - `write` and `dry_run` also take `remember` and `forget`, together with other changes. `notes` in the result has the
   `id`, the `version` and `changed` for each `remember`, in their order. `notes` is `None` when the server does not tell
@@ -812,11 +903,12 @@ and the same call would bring it back.
 
 ### Find notes
 
-- `recall` takes a `text`, a `vector`, a `topic`, `about`, `space` and `pinned`. The client sends it again after a
-  broken connection, as each read.
+- `recall` takes a `text`, a `vector`, a `topic`, `about`, `record`, `ids`, `space` and `pinned`. The client sends it
+  again after a broken connection, as each read.
 - The server gives 5 notes with 8,000 bytes together. `limit` and `max_bytes` change that, up to 50 notes and 32,000
   bytes. `more` is the number of notes that fit and are not in the answer.
-- The server compares words and not meanings. Write other words for the same thing in `also`, or use a `vector`.
+- The server compares the words and the meaning. Its small model knows English. Write other words for the same thing in
+  `also`, and for another language, use a [`Vector`](#links-and-vectors).
 - With `space`, you get the notes of this space and those without one. Without `space`, you get only notes without a
   space.
 - `from_others=True` adds the notes of clients with a role of the database. Without it, they are left out, and
@@ -826,6 +918,52 @@ and the same call would bring it back.
   try to mislead your agent.
 - The client refuses a filter that is `None` or blank, because without the filter you would get other notes. Leave out
   what you do not need.
+
+### Notes about one record
+
+```python
+import os
+
+import honkdb
+
+with honkdb.Client("http://127.0.0.1:7600", os.environ["HONK_TOKEN"]) as db:
+    try:
+        text = "orders | sort id | take 1 | select id, customer"
+        [(order, customer)] = db.query(text).rows
+        habit = "Pays each invoice after the first reminder."
+        cites = [f"orders/{order}"]
+        db.remember("habit", habit, about="customers", record=customer, cites=cites)
+        # An agent that works on the order finds the note about its customer, without a word of it.
+        found = db.recall(about="orders", record=order, limit=1, steps=True)
+    except honkdb.HonkError as error:
+        raise SystemExit(f"No answer: {error}") from None
+for note in found.notes:
+    print(note.text, *note.cites)
+for step in found.steps:
+    print(step.record or "a note", step.by, step.from_step)
+```
+
+```text
+Pays each invoice after the first reminder. orders/1
+orders/1 start None
+customers/1029 data 0
+a note about 1
+```
+
+- `about` and `record` in `remember` name the record of the note. Each customer can have its own note with the same
+  topic. A client that cannot read the record gets no sign of the note.
+- `cites` has at most 8 records that show why the note is true, such as `"orders/17"`. In a note of `recall`, `cites`
+  has only the ones that the token can read. A record that is gone, or that the token cannot read, is a `RequestError`
+  with the code `record_not_found`.
+- `recall` with `about` and `record` starts at this record. You get its notes, those of the records that it links to,
+  those of its collection, and then those of the complete database. Without `about`, the server refuses `record`.
+- `ids` gives only these notes, at most 50, for example the `links` of another one. An id that the token cannot get is
+  no error. The client refuses an empty list.
+- With `steps=True`, `steps` tells how the recall came to each note. A step has a `record` or a `note`, and `from_step`
+  is the position of an earlier step or `None`. `by` is `start`, `data` for a link field, `about` for a note about a
+  record or a collection, `words`, `meaning`, or `link` for a link between two notes. A step can have a note that is not
+  in `notes`.
+- Compare a `score` only with the other ones of the same answer.
 
 ### Links and vectors
 
@@ -866,8 +1004,9 @@ payment False
   question. A link to a note that is gone, or that the token cannot get, is a `RequestError` with the code
   `record_not_found`.
 - **An empty `note.links` does not mean that the note has no link.** It has only the notes that the token can get.
-- A `Vector` has the numbers that a model gives for a text, and the name of the model. HonkDB has no model. It
-  compares only vectors with the same name and as many numbers, so use one model for the notes and for the questions.
+- A `Vector` has the numbers that a model gives for a text, and the name of the model. Without one, HonkDB
+  makes the numbers with its own small model, and refuses a vector with the name of this model. It compares only
+  vectors with the same name and as many numbers, so use one model for the notes and for the questions.
 - Give `recall` the text of the question too. A note without a vector is found only by its words.
 - The client refuses a blank name, an empty list, and numbers that are not finite. `values` is a list or a tuple. For an
   array of NumPy, use its `tolist()`.

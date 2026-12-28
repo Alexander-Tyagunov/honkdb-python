@@ -18,6 +18,7 @@ from ._http import Answer
 from ._model import (
     BackupResult,
     ConfigError,
+    ContentResult,
     Download,
     DryRunResult,
     HistoryPage,
@@ -384,8 +385,40 @@ def recall(filters: dict[str, Any]) -> Request[RecallResult]:
             )
     if "vector" in given and not _is_vector(given["vector"]):
         raise ConfigError(operation="recall", detail=_WRONG_VECTOR)
+    if not _is_id_of_note(given.get("record", 1)):
+        raise ConfigError(operation="recall", detail=_WRONG_RECORD)
+    ids = given.get("ids", [1])
+    if not isinstance(ids, list) or not ids or not all(map(_is_id_of_note, ids)):
+        raise ConfigError(operation="recall", detail=_WRONG_IDS)
     body = _json_body("recall", given)
     return Request("recall", "POST", "/v1/recall", _decode.recalled, body)
+
+
+def content(ask: str, members: Mapping[str, Any] | None) -> Request[ContentResult]:
+    """Asks about the content of a website. The server knows which members each question has."""
+    if members is not None and not isinstance(members, dict):
+        raise ConfigError(operation="content", detail="the members must be a dictionary")
+    copy: dict[str, Any] = _copy("content", {"ask": ask, "members": members or {}})
+    ask, wanted = copy["ask"], copy["members"]
+    if not isinstance(ask, str) or _is_blank(ask):
+        raise ConfigError(
+            operation="content",
+            detail="the first argument must be the question as a text, such as 'pages'",
+        )
+    if "ask" in wanted:
+        raise ConfigError(
+            operation="content", detail="the question is the first argument, and not a member"
+        )
+    for value in wanted.values():
+        if value is None or _is_blank(value) or value == []:
+            # Without the member, the answer would have more documents than the program wanted.
+            raise ConfigError(
+                operation="content",
+                detail="a member must not be None, blank or an empty list. To ask without it, "
+                "leave it out",
+            )
+    body = checked_size("content", _dumped("content", {"ask": ask, **wanted}))
+    return Request("content", "POST", "/v1/content", _decode.content, body)
 
 
 def try_pattern(
@@ -631,9 +664,15 @@ def _has_wrong_id(change: object) -> bool:
     return id is not None and not _is_id(id)
 
 
+# For these, ``expected`` is the version that visitors see, or the hash of a type, and not a record.
+_NO_RECORD = ("publish", "go_back", "set_type")
+
+
 def _has_wrong_expected(change: object) -> bool:
     """Is there an ``expected`` without a field? Without the member, a write compares nothing."""
     if not isinstance(change, dict) or "expected" not in change:
+        return False
+    if change.get("op") in _NO_RECORD:
         return False
     expected = change["expected"]
     return not isinstance(expected, dict) or not expected
@@ -644,11 +683,19 @@ _WRONG_VERSION = (
 )
 _WRONG_REPLACES = "replaces must be the version that recall gave. Read the note again with recall"
 _WRONG_LINKS = "links must be a list with the ids of notes"
+_WRONG_CITES = "cites must be a list with the names of records, such as 'orders/17'"
+_WRONG_IDS = (
+    "ids must be a list with the id of at least one note. To search in all notes, leave it out"
+)
+_WRONG_RECORD = "record must be the id of a record"
 _WRONG_VECTOR = "vector must have the name of a model, and a list with at least one finite number"
 
 
 # Without one of these, the note is another one: for more readers, or for a longer time.
-_OPTIONS_OF_NOTE = ("also", "about", "space", "source", "pinned", "until", "links", "vector")
+_OPTIONS_OF_NOTE = (
+    *("also", "about", "record", "space", "source"),
+    *("pinned", "until", "links", "cites", "vector"),
+)
 
 
 def _is_blank(value: object) -> bool:
@@ -663,6 +710,13 @@ def _problem_of_note(note: dict[str, Any]) -> str | None:
     links = note.get("links", [])
     if not isinstance(links, list) or not all(map(_is_id_of_note, links)):
         return _WRONG_LINKS
+    if not _is_id_of_note(note.get("record", 1)):
+        return _WRONG_RECORD
+    cites = note.get("cites", [])
+    if not isinstance(cites, list) or not all(isinstance(one, str) for one in cites):
+        return _WRONG_CITES
+    if any(map(_is_blank, cites)):
+        return _WRONG_CITES
     if "vector" in note and not _is_vector(note["vector"]):
         return _WRONG_VECTOR
     return None if _is_version(note.get("replaces", 1)) else _WRONG_REPLACES

@@ -59,13 +59,15 @@ class Memory(Attack):
                 links=(12, 13),
                 vector=Vector("m", (1, -0.5)),
                 replaces=3,
+                record=7,
+                cites=("orders/17",),
                 reason="why",
             )
             self.assertIsNone(client.forget(12, 3, reason="old"))
             client.write([{"op": "create_memory", "collection": "memory"}])
         vector = {"model": "m", "values": [1, -0.5]}
         full = REMEMBER | MORE | {"pinned": False, "replaces": 3}
-        full |= {"links": [12, 13], "vector": vector}
+        full |= {"links": [12, 13], "vector": vector, "record": 7, "cites": ["orders/17"]}
         self.assertEqual(
             [body_of(request) for request in server.requests],
             [
@@ -80,6 +82,7 @@ class Memory(Attack):
         server = self.false(answer(FOUND))
         filters = {"topic": "t", "about": "a", "space": "s", "pinned": False}
         filters |= {"from_others": True, "limit": 5000, "max_bytes": 1 << 40}
+        filters |= {"record": 7, "ids": [1, 2], "steps": True}
         with kind(server.url, MARKER) as client:
             client.recall()
             client.recall("words", vector=Vector("m", [1, -0.5]), **filters)
@@ -263,7 +266,7 @@ class Memory(Attack):
     def test_a_lost_option_of_a_note_is_not_sent(self, kind) -> None:
         server = self.false(answer(SAVED | {"notes": [KEPT]}))
         with kind(server.url, MARKER) as client:
-            for name in (*MORE, "pinned", "replaces", "links", "vector"):
+            for name in (*MORE, "pinned", "replaces", "links", "vector", "record", "cites"):
                 lost: dict[str, Any] = {name: None}
                 changes = [REMEMBER | lost]
                 error = self.fails(
@@ -319,6 +322,26 @@ class Memory(Attack):
             client.remember("delivery", "x", links=[])
         self.assertEqual(body_of(server.requests[0])["changes"], [REMEMBER | {"links": []}])
         self.assertEqual(repr(Vector("m", [0.25])), "Vector(model='m')")
+
+    @both
+    def test_a_wrong_record_is_not_sent(self, kind) -> None:
+        server = self.false(silence)
+        records: list[Any] = [0, "0", -1, "01", True, 1.0, 1 << 63, [1], "orders/17", {}]
+        cites: list[Any] = ["orders/17", {"a/1"}, {}, [1], [None], [""], [" "]]
+        ids: list[Any] = [[], (), 1, "1", {1}, [0], [None], ["01"], [1.0], [True], [1 << 63]]
+        with kind(server.url, MARKER) as client:
+            for more in [{"record": one} for one in records] + [{"cites": one} for one in cites]:
+                self.fails(honkdb.ConfigError, lambda x=more: client.remember("a", "b", **x))
+                for call in (client.write, client.dry_run):
+                    changes = [REMEMBER | more]
+                    self.fails(honkdb.ConfigError, lambda c=call, x=changes: c(x))
+            for record in records:
+                self.fails(
+                    honkdb.ConfigError, lambda x=record: client.recall(about="c", record=x)
+                )
+            for one in ids:
+                self.fails(honkdb.ConfigError, lambda x=one: client.recall(ids=x))
+        self.assertEqual(server.requests, [])
 
     @both
     def test_a_used_connection_that_breaks(self, kind) -> None:
@@ -379,7 +402,8 @@ class Recall(Attack):
     @both
     def test_a_note(self, kind) -> None:
         full = NOTE | MORE | {"pinned": True, "new": {"deep": [MARKER]}}
-        full |= {"links": ["7", "9007199254740993"]}
+        full |= {"links": ["7", "9007199254740993"], "record": "9007199254740993"}
+        full |= {"cites": ["orders/17", "orders/18"]}
         body = {"notes": [NOTE, full], "more": 4, "from_others": 2, "new": MARKER}
         with kind(self.false(answer(body)).url, MARKER) as client:
             found = client.recall("x")
@@ -393,10 +417,48 @@ class Recall(Attack):
             self.assertEqual(getattr(long, name), value)
         self.assertIs(long.pinned, True)
         self.assertEqual((short.links, long.links), ([], [7, 9007199254740993]))
+        self.assertEqual((short.record, long.record), (None, 9007199254740993))
+        self.assertEqual((short.cites, long.cites), ([], ["orders/17", "orders/18"]))
         self.assertEqual(long.other, {"new": {"deep": [MARKER]}})
         self.assertEqual(found.other, {"new": MARKER})
         self.assertEqual(copy.deepcopy(found), found)
         self.assertEqual(pickle.loads(pickle.dumps(found)), found)
+
+    @both
+    def test_the_steps(self, kind) -> None:
+        steps: list[Any] = [
+            {"record": "orders/17", "by": "start"},
+            {"record": "customers/3", "by": "data", "from": 0},
+            {"note": "9007199254740993", "by": "words", "from": 1, "score": 4.21},
+            {"note": "5", "by": "a later way", "score": 0, "new": MARKER},
+        ]
+        with kind(self.false(answer(FOUND | {"steps": steps})).url, MARKER) as client:
+            found = client.recall(steps=True)
+        self.assertEqual(
+            [(one.note, one.record, one.by, one.from_step, one.score) for one in found.steps],
+            [
+                (None, "orders/17", "start", None, None),
+                (None, "customers/3", "data", 0, None),
+                (9007199254740993, None, "words", 1, 4.21),
+                (5, None, "a later way", None, 0.0),
+            ],
+        )
+        self.assertEqual(found.steps[3].other, {"new": MARKER})
+        self.assertNotIn(MARKER, repr(found) + repr(found.steps))
+        self.assertEqual(copy.deepcopy(found), found)
+        # The server leaves out an empty list.
+        with kind(self.false(answer(FOUND)).url, MARKER) as client:
+            self.assertEqual(client.recall(steps=True).steps, [])
+        start = steps[0]
+        wrong: list[Any] = [None, {"by": "start"}, start | {"note": "1"}, {"record": "a/1"}]
+        wrong += [{"record": 1, "by": "x"}, {"note": 1, "by": "x"}, {"note": "0", "by": "x"}]
+        wrong += [start | {"by": None}, start | {"score": "1"}, start | {"score": True}]
+        # A program follows the steps back, so this must come to an end.
+        wrong += [start | {"from": one} for one in (1, 2, -1, None, "0", True)]
+        for one in wrong:
+            server = self.false(answer(FOUND | {"steps": [start, one]}))
+            with self.subTest(one), kind(server.url, MARKER) as client:
+                self.fails(honkdb.ProtocolError, lambda c=client: c.recall(steps=True))
 
     @both
     def test_a_note_without_its_writer_is_not_valid(self, kind) -> None:
@@ -409,6 +471,8 @@ class Recall(Attack):
         wrong += [NOTE | {"id": id} for id in ("0", 12, "012")]
         wrong += [NOTE | {"links": one} for one in (None, "7", {}, [7], ["0"], ["7", None])]
         wrong += [NOTE | {"version": version} for version in (0, -1, "3")]
+        wrong += [NOTE | {"record": id} for id in (None, "0", 7, "07", "orders/7")]
+        wrong += [NOTE | {"cites": one} for one in (None, "a/1", [1], {})]
         bodies = [FOUND | {"notes": [NOTE, note]} for note in wrong]
         bodies += [{key: FOUND[key] for key in FOUND if key != name} for name in FOUND]
         bodies += [FOUND | {"notes": value} for value in (None, {}, [None], ["x"])]
@@ -480,7 +544,7 @@ class Recall(Attack):
     def test_a_lost_filter_is_not_sent(self, kind) -> None:
         server = self.false(silence)
         names = ("text", "topic", "about", "space", "pinned", "from_others", "limit", "max_bytes")
-        names += ("vector",)
+        names += ("vector", "record", "ids", "steps")
         with kind(server.url, MARKER) as client:
             for name in names:
                 error = self.fails(
@@ -578,6 +642,36 @@ class Real(unittest.TestCase):
             with self.assertRaises(honkdb.RequestError) as caught:
                 client.remember("a", "b", links=[999])
             self.assertEqual(caught.exception.code, "record_not_found")
+
+    @both
+    def test_notes_about_one_record(self, kind) -> None:
+        with kind(self.server.url, self.token) as client:
+            # In the demo, each order has a link to its customer.
+            text = "orders | sort id | take 1 | select id, customer"
+            [(order, customer)] = client.query(text).rows
+            cites = [f"orders/{order}"]
+            habit = client.remember(
+                "habit", "Pays late.", about="customers", record=customer, cites=cites
+            )
+            general = client.remember("habit", "Most pay on time.", about="customers")
+            assert habit.id and general.id and habit.id != general.id
+            found = client.recall(about="orders", record=order, steps=True)
+            note = found.notes[0]
+            self.assertEqual((note.id, note.record, note.cites), (habit.id, customer, cites))
+            start, linked, first = found.steps[:3]
+            self.assertEqual((start.record, start.from_step), (cites[0], None))
+            self.assertEqual((linked.record, linked.from_step), (f"customers/{customer}", 0))
+            self.assertEqual((first.note, first.from_step), (habit.id, 1))
+            one = client.recall(ids=[general.id, 999])
+            self.assertEqual(([note.id for note in one.notes], one.steps), ([general.id], []))
+            with self.assertRaises(honkdb.RequestError) as caught:
+                client.recall(record=order)
+            self.assertEqual(caught.exception.code, "invalid_value")
+            with self.assertRaises(honkdb.RequestError) as caught:
+                client.remember("a", "b", cites=["orders/999999"])
+            self.assertEqual(caught.exception.code, "record_not_found")
+            client.forget(habit.id, habit.version)
+            client.forget(general.id, general.version)
 
 
 if __name__ == "__main__":

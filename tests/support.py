@@ -116,7 +116,12 @@ class RealServer:
             stderr=programs.PIPE,
         )
         assert self._process.stderr
-        found = re.search(r"https?://[0-9.:\[\]]+", self._process.stderr.readline())
+        found = None
+        # A warning can be before the address, for example when the root user runs the tests.
+        for line in iter(self._process.stderr.readline, ""):
+            found = re.search(r"https?://[0-9.:\[\]]+", line)
+            if found:
+                break
         assert found
         self.url = found[0]
         self.port = int(self.url.rsplit(":", 1)[1])

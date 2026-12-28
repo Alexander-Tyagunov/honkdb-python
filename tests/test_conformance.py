@@ -155,6 +155,7 @@ def action_of(case: dict[str, Any]) -> Action:
         return lambda client: of_write(client.write(body["changes"], **more))
     if path == "/v1/recall":
         names = "text vector topic about space pinned from_others limit max_bytes".split()
+        names += ["record", "ids", "steps"]
         if None in only(body, *names).values():
             raise Left("a null that the client never sends")
         more = dict(body)
@@ -346,8 +347,19 @@ def of_recall(result: honkdb.RecallResult) -> dict[str, Any]:
         body = with_others(note) | {"id": text_of(note.id, "int")}
         links = [text_of(id, "int") for id in body.pop("links")]
         body |= {"links": links} if links else {}
+        if note.record is not None:
+            body["record"] = text_of(note.record, "int")
+        if not note.cites:
+            del body["cites"]
         notes.append({n: v for n, v in body.items() if n != "pinned" or v})
     body = {"notes": notes, "more": result.more, "from_others": result.from_others}
+    steps = [with_others(step) for step in result.steps]
+    for step in steps:
+        if "note" in step:
+            step["note"] = text_of(step["note"], "int")
+        if "from_step" in step:
+            step["from"] = step.pop("from_step")
+    body |= {"steps": steps} if steps else {}
     return body | dict(result.other)
 
 

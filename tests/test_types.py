@@ -71,10 +71,20 @@ BODIES: dict[str, Any] = {
                 "updated": "x",
                 "about": "x",
                 "pinned": True,
+                "record": "3",
+                "cites": ["x/1"],
             }
         ],
         "more": 0,
         "from_others": 0,
+        "steps": [
+            {"record": "x/1", "by": "start"},
+            {"note": "1", "by": "about", "from": 0, "score": 0.5},
+        ],
+    },
+    "content": {
+        "pages": [{"document": 1, "blocks": [{"id": 1, "settings": {"a": [1.5]}}]}],
+        "next": {"after": "x"},
     },
     "try_pattern": {
         "parts": [{"start": 0, "end": 1, "level": 0, "text": "x"}],
@@ -150,6 +160,7 @@ CALLS: dict[str, Any] = {
     "remember": lambda c: c.remember("a", "b"),
     "forget": lambda c: c.forget(1, 1),
     "recall": lambda c: c.recall(),
+    "content": lambda c: c.content("pages"),
     "try_pattern": lambda c: c.try_pattern("a", ["b"], collection="c", field="d"),
     "schema": lambda c: c.schema(),
     "load": lambda c: c.load(INSERT),
