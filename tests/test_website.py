@@ -114,6 +114,15 @@ class Website(Attack):
                 self.fails(honkdb.ProtocolError, lambda c=client: c.content("pages"))
         with kind(self.false(answer({"next": None})).url, MARKER) as client:
             self.assertIsNone(client.content("pages").next)
+        start = json.dumps(SAVED).encode()[:-1]
+        for number in (b"1e999", b"-1e999"):
+            server = self.false(answer(b'{"pages":[{"size":%b}]}' % number))
+            with self.subTest(number), kind(server.url, MARKER) as client:
+                error = self.fails(honkdb.ProtocolError, lambda c=client: c.content("pages"))
+                self.assertIn("too large", str(error))
+            server = self.false(answer(start + b',"content":[{"size":%b}]}' % number))
+            with self.subTest(number), kind(server.url, MARKER) as client:
+                self.fails(honkdb.UnknownOutcomeError, lambda c=client: c.write([PUBLISH]))
 
     @both
     def test_no_part_is_in_a_log(self, kind) -> None:

@@ -459,6 +459,17 @@ class Recall(Attack):
             server = self.false(answer(FOUND | {"steps": [start, one]}))
             with self.subTest(one), kind(server.url, MARKER) as client:
                 self.fails(honkdb.ProtocolError, lambda c=client: c.recall(steps=True))
+        body = json.dumps(FOUND | {"steps": [start | {"score": MARKER}]}).encode()
+        for score in (b"1e999", b"-1e999", b"9" * 400):
+            server = self.false(answer(body.replace(json.dumps(MARKER).encode(), score)))
+            with self.subTest(score), kind(server.url, MARKER) as client:
+                self.fails(honkdb.ProtocolError, lambda c=client: c.recall(steps=True))
+        with kind(self.false(answer(FOUND | {"steps": [start] * 10_000})).url, MARKER) as client:
+            self.assertEqual(len(client.recall(steps=True).steps), 10_000)
+        with kind(self.false(answer(FOUND | {"steps": [start] * 10_001})).url, MARKER) as client:
+            error = self.fails(honkdb.ProtocolError, lambda: client.recall(steps=True))
+        self.assertEqual(error.code, "answer_too_large")
+        self.assertIn("too many steps for this client (limit 10,000)", str(error))
 
     @both
     def test_a_note_without_its_writer_is_not_valid(self, kind) -> None:

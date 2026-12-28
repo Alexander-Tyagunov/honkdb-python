@@ -1200,6 +1200,7 @@ The value does not prove who the server is. Only `https` does.
 | Size of an answer | 16 MiB. The client stops at 17 MiB. An export has no such limit |
 | Size of a row in an export | 8 MiB. The client stops at 9 MiB |
 | Values in an answer | 2,000,000, or `max_values` |
+| Steps of a `recall` | 10,000 |
 | Lists and objects inside of each other, in an answer | 131 levels |
 
 Each list and object of an answer counts as four values. When an answer has too many values, lists and objects, or

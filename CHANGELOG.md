@@ -63,3 +63,5 @@
   their results have `content`. Before, the client refused the `expected` of `publish`, `go_back` and `set_type`.
 - A note can be about one record, with `about` and `record`, and name its proof in `cites`. `recall` takes `record`,
   `ids` and `steps`, and `steps` in the result tells how it came to each note.
+- A number that is too large, such as `1e999`, is an error in the content of a website and in the `score` of a step.
+  A `recall` can have 10,000 steps.
