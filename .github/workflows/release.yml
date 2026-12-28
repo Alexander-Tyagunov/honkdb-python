@@ -24,6 +24,7 @@ jobs:
     timeout-minutes: 10
     outputs:
       sums: ${{ steps.sums.outputs.sums }}
+      version: ${{ steps.sums.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -43,6 +44,9 @@ jobs:
           cd dist
           sha256sum -- * | tee "$RUNNER_TEMP/sums"
           { echo "sums<<END"; cat "$RUNNER_TEMP/sums"; echo END; } >>"$GITHUB_OUTPUT"
+          cd ..
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' pyproject.toml)
+          echo "version=$version" >>"$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: package
@@ -70,3 +74,19 @@ jobs:
           test "$(sha256sum -- *)" = "$SUMS"
       # PyPI knows this workflow as a "trusted publisher", so there is no token.
       - uses: pypa/gh-action-pypi-publish@aef6c9b6e301dc803e1bc9133e9ce67ae9b0906b # v1.14.3
+
+  # The tag and the page of the version on GitHub, after the package is public.
+  tag:
+    needs: [build, publish]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Make the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "$VERSION" --notes "See CHANGELOG.md for the changes."
