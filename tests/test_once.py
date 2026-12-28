@@ -12,7 +12,7 @@ import unittest
 from collections.abc import Mapping, Sequence
 from decimal import Decimal
 
-import lobsterdb
+import honkdb
 from support import MARKER, OK, Attack, answer, both, result
 
 OTHER = "other\r\nX: 1"
@@ -184,7 +184,7 @@ class Once(Attack):
             client.write(changes, reason=Text("why"))
             for id in (OTHER, "01", -1, Number(-1), Text("01"), 1.5):
                 change = Changing(op="delete", collection="a", id=id)
-                self.fails(lobsterdb.ConfigError, lambda c=change: client.write([c]))
+                self.fails(honkdb.ConfigError, lambda c=change: client.write([c]))
         self.assertEqual(len(server.requests), 1)
         self.assertEqual(body_of(server.requests[0]), {"changes": wanted, "reason": "why"})
 
@@ -201,7 +201,7 @@ class Once(Attack):
                     for changes, position in (([bad], 1), ([update, delete, bad], 3)):
                         for call in (client.write, client.dry_run):
                             error = self.fails(
-                                lobsterdb.ConfigError, lambda f=call, c=changes: f(c)
+                                honkdb.ConfigError, lambda f=call, c=changes: f(c)
                             )
                             self.assertIn(f"expected in change {position} must", str(error))
             self.assertEqual((server.requests, server.received), ([], b""))
@@ -227,7 +227,7 @@ class Once(Attack):
         with kind(server.url, MARKER) as client:
             client.write([change | {"expected": Late({"n": 1}, {})}])
             late = change | {"expected": Late({}, {"n": 1})}
-            self.fails(lobsterdb.ConfigError, lambda: client.write([late]))
+            self.fails(honkdb.ConfigError, lambda: client.write([late]))
         [request] = server.requests
         self.assertEqual(body_of(request), {"changes": [change | {"expected": {"n": 1}}]})
 
@@ -235,7 +235,7 @@ class Once(Attack):
     def test_a_parameter_is_the_checked_one(self, kind) -> None:
         server = self.false(OK)
         moment = datetime.datetime(2026, 1, 2, 3, tzinfo=Zone())
-        link = lobsterdb.Param(Text("link x"), Number(7))
+        link = honkdb.Param(Text("link x"), Number(7))
         with kind(server.url, MARKER) as client:
             client.query(Text("things"), Params(), zone=Text("UTC"))
             client.query("things", {Text("a"): Text("b"), "t": moment, "l": link, "n": Number(5)})
@@ -248,7 +248,7 @@ class Once(Attack):
                         change = {"op": "insert", "collection": "a", "record": {"t": late}}
                         calls.append(lambda c=change: client.write([c]))
                         for call in calls:
-                            self.fails(lobsterdb.ConfigError, call)
+                            self.fails(honkdb.ConfigError, call)
         [first, second] = map(body_of, server.requests)
         self.assertEqual(first, {"query": "things", "params": {"a": 1}, "zone": "UTC"})
         params = {
@@ -275,11 +275,11 @@ class Once(Attack):
             client.write([{"op": "insert", "collection": "a", "record": Pairs()}])
             for wrong in (Exact("NaN"), Moment(2026, 1, 2)):
                 change = {"op": "insert", "collection": "a", "record": {"d": wrong}}
-                self.fails(lobsterdb.ConfigError, lambda w=wrong: client.query("a", {"d": w}))
-                self.fails(lobsterdb.ConfigError, lambda c=change: client.write([c]))
+                self.fails(honkdb.ConfigError, lambda w=wrong: client.query("a", {"d": w}))
+                self.fails(honkdb.ConfigError, lambda c=change: client.write([c]))
             # The id is a number or a text, as before.
             change = {"op": "delete", "collection": "a", "id": Decimal(7)}
-            self.fails(lobsterdb.ConfigError, lambda: client.write([change]))
+            self.fails(honkdb.ConfigError, lambda: client.write([change]))
         bodies = [body_of(request) for request in server.requests]
         params = bodies[0]["params"]
         self.assertEqual({name: one["value"] for name, one in params.items()}, texts)
@@ -294,11 +294,11 @@ class Once(Attack):
                 Text("a"), 1, Text("f"), name=Text("b"), content=b"x", media_type=Text("text/plain")
             )
             path = Path()
-            self.fails(lobsterdb.ConfigError, lambda: client.download_file("a", 1, "f", to=path))
+            self.fails(honkdb.ConfigError, lambda: client.download_file("a", 1, "f", to=path))
         [request] = server.requests
         self.assertNotIn(b"X: 1", request)
         self.assertIn(b"PUT /v1/file?collection=a&id=1&field=f HTTP/1.1\r\n", request)
-        lines = ["Lobster-File-Name: b", "Content-Type: text/plain"]
+        lines = ["Honk-File-Name: b", "Content-Type: text/plain"]
         for line in [f"Authorization: Bearer {MARKER}", *lines]:
             self.assertIn(f"\r\n{line}\r\n".encode(), request)
         self.assertEqual(path.reads, 1)

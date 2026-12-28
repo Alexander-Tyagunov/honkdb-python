@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import unittest
 
-import lobsterdb
+import honkdb
 from support import MARKER, Attack, answer, both
 
 OTHER = "x/y\r\nX-Other: 1"
@@ -62,7 +62,7 @@ class Changed(bytearray):
 def head_of(request: bytes) -> list[bytes]:
     """Returns the head without the check value, which is another one each time."""
     lines = request.partition(b"\r\n\r\n")[0].split(b"\r\n")
-    return [line for line in lines if not line.startswith(b"Lobster-Request-Check: ")]
+    return [line for line in lines if not line.startswith(b"Honk-Request-Check: ")]
 
 
 class Headers(Attack):
@@ -101,7 +101,7 @@ class Headers(Attack):
 
         server = self.false(SAVED)
         with kind(server.url, MARKER) as client:
-            self.fails(lobsterdb.ConfigError, lambda: client.download_file("a", Number(1), "f"))
+            self.fails(honkdb.ConfigError, lambda: client.download_file("a", Number(1), "f"))
         self.assertEqual(server.requests, [])
 
     @both

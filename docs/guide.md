@@ -8,22 +8,22 @@ shop, and compares their output with this page.
 ## Query
 
 Make a token with the role `read`, see
-[Tokens](https://github.com/Alexander-Tyagunov/LobsterDB/blob/main/docs/server.md#tokens). Your program gets it from
-your store for secrets, here in the variable `LOBSTER_TOKEN`. The client does not read the variable by itself.
+[Tokens](https://github.com/Alexander-Tyagunov/HonkDB/blob/main/docs/server.md#tokens). Your program gets it from
+your store for secrets, here in the variable `HONK_TOKEN`. The client does not read the variable by itself.
 
 ```python
 import os
 from decimal import Decimal
 
-import lobsterdb
+import honkdb
 
-with lobsterdb.Client("http://127.0.0.1:7600", os.environ["LOBSTER_TOKEN"]) as db:
+with honkdb.Client("http://127.0.0.1:7600", os.environ["HONK_TOKEN"]) as db:
     try:
         result = db.query(
             "products | where price > $least | sort -price | take 3 | select name, price",
             {"least": Decimal("5.00")},
         )
-    except lobsterdb.LobsterError as error:
+    except honkdb.HonkError as error:
         raise SystemExit(f"No answer: {error}") from None
     for name, price in result:
         print(name, price)
@@ -37,7 +37,7 @@ White Desk 136.99
 
 - **Put each value into the second argument and never into the text of the query.** The server reads the query first and
   uses the value after that, so a value cannot change the query. See
-  [Parameters](https://github.com/Alexander-Tyagunov/LobsterDB/blob/main/docs/lobsterquery.md#parameters).
+  [Parameters](https://github.com/Alexander-Tyagunov/HonkDB/blob/main/docs/honkquery.md#parameters).
 - A result has `columns`, `types`, `rows` and `stats`. `result.records()` gives dictionaries with the names of the
   columns.
 - An answer has at most 1,000 rows, or `max_rows`, which can be up to 100,000. `result.stats.truncated` is `True` when
@@ -61,10 +61,10 @@ import os
 import sys
 from pathlib import Path
 
-import lobsterdb
+import honkdb
 
 new, done = Path("orders.csv.new"), Path("orders.csv")
-with lobsterdb.Client("http://127.0.0.1:7600", os.environ["LOBSTER_TOKEN"]) as db:
+with honkdb.Client("http://127.0.0.1:7600", os.environ["HONK_TOKEN"]) as db:
     try:
         with (
             db.export("orders | sort id | select id, status, total") as orders,
@@ -76,7 +76,7 @@ with lobsterdb.Client("http://127.0.0.1:7600", os.environ["LOBSTER_TOKEN"]) as d
             for row in orders:
                 table.writerow(row)
                 count += 1
-    except lobsterdb.LobsterError as error:
+    except honkdb.HonkError as error:
         new.unlink(missing_ok=True)
         sys.exit(f"Not complete: {error}")
 # Only a complete file gets its name.
@@ -110,17 +110,17 @@ With `AsyncClient`, it is `async with await db.export("orders") as orders:` and 
 import asyncio
 import os
 
-import lobsterdb
+import honkdb
 
 
 async def main() -> None:
-    async with lobsterdb.AsyncClient("http://127.0.0.1:7600", os.environ["LOBSTER_TOKEN"]) as db:
+    async with honkdb.AsyncClient("http://127.0.0.1:7600", os.environ["HONK_TOKEN"]) as db:
         try:
             products, customers = await asyncio.gather(
                 db.query("products | agg count()"),
                 db.query("customers | where country = $country | agg count()", {"country": "DE"}),
             )
-        except lobsterdb.LobsterError as error:
+        except honkdb.HonkError as error:
             raise SystemExit(f"No answer: {error}") from None
         print(products.rows[0][0], "products")
         print(customers.rows[0][0], "customers in Germany")
@@ -136,7 +136,7 @@ asyncio.run(main())
 
 ## Values
 
-| LobsterDB | In an answer | As a parameter |
+| HonkDB | In an answer | As a parameter |
 | --- | --- | --- |
 | `string`, `choice` | `str` | `str` |
 | `bool` | `bool` | `bool` |
@@ -172,14 +172,14 @@ that you name, gives them to your function and saves what it returns. This needs
 ```python
 import os
 
-import lobsterdb
+import honkdb
 
-with lobsterdb.Client("http://127.0.0.1:7600", os.environ["LOBSTER_TOKEN"]) as db:
+with honkdb.Client("http://127.0.0.1:7600", os.environ["HONK_TOKEN"]) as db:
     try:
         db.edit("items", 2, ["quantity"], lambda item: {"quantity": item["quantity"] + 1})
-    except lobsterdb.UnknownOutcomeError:
+    except honkdb.UnknownOutcomeError:
         raise SystemExit("Saved or not: look before you do it again") from None
-    except lobsterdb.LobsterError as error:
+    except honkdb.HonkError as error:
         raise SystemExit(f"Not saved: {error}") from None
     print("item 2 has one more")
 ```
@@ -217,7 +217,7 @@ import os
 from decimal import Decimal
 from typing import Any
 
-import lobsterdb
+import honkdb
 
 price = Decimal("24.50")
 changes: list[dict[str, Any]] = [
@@ -225,15 +225,15 @@ changes: list[dict[str, Any]] = [
     {"op": "update", "collection": "products", "id": 1, "record": {"price": price}},
     {"op": "delete", "collection": "items", "id": 1},
 ]
-with lobsterdb.Client("http://127.0.0.1:7600", os.environ["LOBSTER_TOKEN"]) as db:
+with honkdb.Client("http://127.0.0.1:7600", os.environ["HONK_TOKEN"]) as db:
     try:
         preview = db.dry_run(changes)
         for record in preview.records:
             print(record["id"], record["before"], "->", record["after"])
         saved = db.write(changes, reason="new prices")
-    except lobsterdb.UnknownOutcomeError:
+    except honkdb.UnknownOutcomeError:
         raise SystemExit("Saved or not: look before you send it again") from None
-    except lobsterdb.LobsterError as error:
+    except honkdb.HonkError as error:
         raise SystemExit(f"Not saved: {error}") from None
     print("the new product has the id", saved.inserted_ids[0])
 ```
@@ -246,9 +246,13 @@ the new product has the id 501
 ```
 
 `dry_run` checks the changes and saves nothing. `reason` goes into the
-[history](https://github.com/Alexander-Tyagunov/LobsterDB/blob/main/docs/server.md#history-and-undo). The
-[server](https://github.com/Alexander-Tyagunov/LobsterDB/blob/main/docs/server.md#requests) describes the other
+[history](https://github.com/Alexander-Tyagunov/HonkDB/blob/main/docs/server.md#history-and-undo). The
+[server](https://github.com/Alexander-Tyagunov/HonkDB/blob/main/docs/server.md#requests) describes the other
 operations, such as `undo` and `create_collection`.
+
+**A client cannot change roles, triggers or scheduled actions.** The server refuses it with the code `not_allowed`, also
+for a token with the role `admin`, because such a change needs the signature of a
+[person](https://github.com/Alexander-Tyagunov/HonkDB/blob/main/docs/users.md). A dry run of it works.
 
 `inserted_ids` has one entry for each `insert`, in their order. **An entry can be `None`.** This happens only when the
 server repeats the answer to an earlier write, and the token can no longer read the record or somebody purged it. The
@@ -270,8 +274,8 @@ label in `ref`, and a later change can have a link to its record with `Ref`.
 ```python
 import os
 
-import lobsterdb
-from lobsterdb import Ref
+import honkdb
+from honkdb import Ref
 
 create = {
     "collection": "staff",
@@ -281,13 +285,13 @@ changes = [
     {"op": "insert", "collection": "staff", "ref": "ada", "record": {"name": "Ada"}},
     {"op": "insert", "collection": "staff", "record": {"name": "Bo", "boss": Ref("ada")}},
 ]
-with lobsterdb.Client("http://127.0.0.1:7600", os.environ["LOBSTER_TOKEN"]) as db:
+with honkdb.Client("http://127.0.0.1:7600", os.environ["HONK_TOKEN"]) as db:
     try:
         db.dry_run_load(changes, create=create)
         saved = db.load(changes, create=create, reason="the staff list")
-    except lobsterdb.UnknownOutcomeError:
+    except honkdb.UnknownOutcomeError:
         raise SystemExit("Saved or not: look before you send it again") from None
-    except lobsterdb.LobsterError as error:
+    except honkdb.HonkError as error:
         raise SystemExit(f"Nothing was saved: {error}") from None
     print(saved.inserted, "records")
     for row in db.query("staff | sort id | select name, boss.name"):
@@ -313,7 +317,7 @@ with lobsterdb.Client("http://127.0.0.1:7600", os.environ["LOBSTER_TOKEN"]) as d
 - The client refuses a `create` that is `None` or empty. The changes would go to a collection that exists already.
 - The time limit is 150 s, or `file_timeout`. Other writes wait while the server writes the load, so use several loads
   when they must not wait. Each load is a transaction of its own.
-- `create` and labels are a draft in LobsterDB. Names and rules can change.
+- `create` and labels are a draft in HonkDB. Names and rules can change.
 
 ### Add fields to a collection
 
@@ -324,7 +328,7 @@ demo shop, and start with the dry run:
 ```python
 import os
 
-import lobsterdb
+import honkdb
 
 change = {
     "op": "add_fields",
@@ -332,7 +336,7 @@ change = {
     "fields": [{"name": "language", "type": "string"}],
     "fill": {"language": "en"},
 }
-with lobsterdb.Client("http://127.0.0.1:7600", os.environ["LOBSTER_TOKEN"]) as db:
+with honkdb.Client("http://127.0.0.1:7600", os.environ["HONK_TOKEN"]) as db:
     try:
         tried = db.dry_run([change])
         if not tried.added_fields:
@@ -346,9 +350,9 @@ with lobsterdb.Client("http://127.0.0.1:7600", os.environ["LOBSTER_TOKEN"]) as d
             if any(roles):
                 raise SystemExit("Roles of the database could use the field: ask a person")
         db.write([change], reason="the language of a customer")
-    except lobsterdb.UnknownOutcomeError:
+    except honkdb.UnknownOutcomeError:
         raise SystemExit("Saved or not: look before you send it again") from None
-    except lobsterdb.LobsterError as error:
+    except honkdb.HonkError as error:
         raise SystemExit(f"Not saved: {error}") from None
     print("saved")
 ```
@@ -384,10 +388,10 @@ saves only when you add the word `save`:
 import os
 import sys
 
-import lobsterdb
+import honkdb
 
 change = {"op": "rename_field", "collection": "customers", "field": "language", "to": "speaks"}
-with lobsterdb.Client("http://127.0.0.1:7600", os.environ["LOBSTER_TOKEN"]) as db:
+with honkdb.Client("http://127.0.0.1:7600", os.environ["HONK_TOKEN"]) as db:
     try:
         tried = db.dry_run([change])
         if not tried.renamed:
@@ -402,9 +406,9 @@ with lobsterdb.Client("http://127.0.0.1:7600", os.environ["LOBSTER_TOKEN"]) as d
             print("saved")
         else:
             print("Nothing is saved yet. To save it, add the word save")
-    except lobsterdb.UnknownOutcomeError:
+    except honkdb.UnknownOutcomeError:
         raise SystemExit("Saved or not: look before you send it again") from None
-    except lobsterdb.LobsterError as error:
+    except honkdb.HonkError as error:
         raise SystemExit(f"Not saved: {error}") from None
 ```
 
@@ -424,7 +428,7 @@ For a collection:
 
 - **Show `outside` to a person before you save.** Programs, saved queries and exports outside of the database keep the
   old name. A request with the old name then fails with the code `unknown_name`, also a query with `as of`.
-- **`older_versions` is there when older versions of LobsterDB cannot open the file after this change.** It comes with
+- **`older_versions` is there when older versions of HonkDB cannot open the file after this change.** It comes with
   the first rename in a file. Make a backup before it if you perhaps need such a version again.
 - There is no undo of a rename. Send a second one with the names the other way round.
 - `renamed` has one entry for each new name, in the dry run and after the write. `rules_changed` and `links_changed` are
@@ -470,15 +474,15 @@ import itertools
 import os
 import uuid
 
-import lobsterdb
+import honkdb
 
 changes = [{"op": "insert", "collection": "products", "record": {"name": "Lamp"}}]
 reason = f"a new lamp, {uuid.uuid4()}"
-with lobsterdb.Client("http://127.0.0.1:7600", os.environ["LOBSTER_TOKEN"]) as db:
+with honkdb.Client("http://127.0.0.1:7600", os.environ["HONK_TOKEN"]) as db:
     try:
         db.write(changes, reason=reason)
         print("saved")
-    except lobsterdb.UnknownOutcomeError as error:
+    except honkdb.UnknownOutcomeError as error:
         print("no clear answer:", error.reason)
         newest = itertools.islice(db.iter_history(), 1000)
         is_saved = any(entry.get("reason") == reason for entry in newest)
@@ -495,7 +499,7 @@ it is saved
 A slow server can save the changes after you looked. When a write must not happen two times, give its record a field
 with a unique value, such as the number of an order. The server then refuses the second write with the code
 `not_unique`. A token with a [role of the
-database](https://github.com/Alexander-Tyagunov/LobsterDB/blob/main/docs/server.md#tokens) cannot read the history, so
+database](https://github.com/Alexander-Tyagunov/HonkDB/blob/main/docs/server.md#tokens) cannot read the history, so
 look for such a value with a query.
 
 ### Send a write again with a key
@@ -510,16 +514,16 @@ write can be saved twice.
 ```python
 import os
 
-import lobsterdb
+import honkdb
 
 changes = [{"op": "insert", "collection": "products", "record": {"name": "Lamp"}}]
-token = os.environ["LOBSTER_TOKEN"]
-with lobsterdb.Client("http://127.0.0.1:7600", token, write_keys=True) as db:
+token = os.environ["HONK_TOKEN"]
+with honkdb.Client("http://127.0.0.1:7600", token, write_keys=True) as db:
     try:
         saved = db.write(changes)
-    except lobsterdb.SavedAnswerUnavailableError:
+    except honkdb.SavedAnswerUnavailableError:
         raise SystemExit("Saved, but without an answer: do not send it again") from None
-    except lobsterdb.UnknownOutcomeError:
+    except honkdb.UnknownOutcomeError:
         raise SystemExit("Saved or not: look before you send it again") from None
     print("saved, and the answer came again" if saved.replayed else "saved")
 ```
@@ -538,7 +542,7 @@ is no new try.
 - **A `SavedAnswerUnavailableError` means that the write is saved.** Do not send it again. An earlier try saved it, and
   since then the token lost a right that the answer needs. Without its complete role, the token cannot ask about keys
   any more, and you get an `UnknownOutcomeError`. The error comes only with keys, and it is no `UnknownOutcomeError` and
-  no `RequestError`. Look for it before you catch each `LobsterError` as "not saved". `edit` ends with it too, and does
+  no `RequestError`. Look for it before you catch each `HonkError` as "not saved". `edit` ends with it too, and does
   not run your function again.
 - `replayed` is `True` when an earlier try had already saved the changes. The answer then has no `defaults` and no
   `triggers`, and `defaults_complete` is `False`. An entry of `inserted_ids` can be `None`, which means that the server
@@ -546,11 +550,11 @@ is no new try.
 - Before the first write, the client asks the server with one more request if it knows keys, and keeps the answer for 10
   minutes. It asks again before it repeats a write. Without support, it sends the write one time and without a key. When
   the question fails, the write is not sent, and you get the error of the question.
-- All servers behind one address must be one LobsterDB, and not copies. A database from a backup, or from an export and
+- All servers behind one address must be one HonkDB, and not copies. A database from a backup, or from an export and
   an import, does not have the keys of later writes. A repeated write can then be saved a second time.
 - The server keeps 200,000 keys of one token, which is about 47 writes in a second over 70 minutes. More writes get a
   `BusyError`, and nothing is saved. Put several changes into one `write`.
-- **LobsterDB 0.1.0 cannot open the database after the first write with a key.** Make a backup before it if you perhaps
+- **HonkDB 0.1.0 cannot open the database after the first write with a key.** Make a backup before it if you perhaps
   need that version again.
 - If the server is replaced with a version without keys and back during one call, a write can be saved twice.
 - The client repeats no write when the clock of its computer went back, or after half of the time for which the server
@@ -565,14 +569,14 @@ A file is in a field of a record. This example makes a collection with such a fi
 ```python
 import os
 
-import lobsterdb
+import honkdb
 
 change = {
     "op": "create_collection",
     "collection": "documents",
     "fields": [{"name": "title", "type": "string"}, {"name": "scan", "type": "file"}],
 }
-with lobsterdb.Client("http://127.0.0.1:7600", os.environ["LOBSTER_TOKEN"]) as db:
+with honkdb.Client("http://127.0.0.1:7600", os.environ["HONK_TOKEN"]) as db:
     db.write([change], reason="a place for documents")
 ```
 
@@ -581,9 +585,9 @@ This one saves a file and reads it again:
 ```python
 import os
 
-import lobsterdb
+import honkdb
 
-with lobsterdb.Client("http://127.0.0.1:7600", os.environ["LOBSTER_TOKEN"]) as db:
+with honkdb.Client("http://127.0.0.1:7600", os.environ["HONK_TOKEN"]) as db:
     record = {"title": "Bill of March"}
     saved = db.write([{"op": "insert", "collection": "documents", "record": record}])
     id = saved.inserted_ids[0]
@@ -592,7 +596,7 @@ with lobsterdb.Client("http://127.0.0.1:7600", os.environ["LOBSTER_TOKEN"]) as d
     db.upload_file("documents", id, "scan", name="march.txt", content=b"24.50 EUR\n")
     try:
         file = db.download_file("documents", id, "scan", to="bill.txt")
-    except lobsterdb.ConfigError as error:
+    except honkdb.ConfigError as error:
         raise SystemExit(f"Nothing was written: {error}") from None
     print(file.size, "bytes are in bill.txt")
 ```
@@ -613,15 +617,15 @@ with lobsterdb.Client("http://127.0.0.1:7600", os.environ["LOBSTER_TOKEN"]) as d
 ### Replace only the file that you read
 
 With `expected`, the server saves the new file only when the field still has the file with this SHA-256. With
-`expected=lobsterdb.NO_FILE`, it saves the file only when the field has none. Otherwise you get a `RecordChangedError`,
+`expected=honkdb.NO_FILE`, it saves the file only when the field has none. Otherwise you get a `RecordChangedError`,
 and nothing is saved.
 
 ```python
 import os
 
-import lobsterdb
+import honkdb
 
-with lobsterdb.Client("http://127.0.0.1:7600", os.environ["LOBSTER_TOKEN"]) as db:
+with honkdb.Client("http://127.0.0.1:7600", os.environ["HONK_TOKEN"]) as db:
     old = db.download_file("documents", 1, "scan")
     if old.content is None or old.sha256 is None:
         raise SystemExit("This server does not tell the hash of a file")
@@ -630,7 +634,7 @@ with lobsterdb.Client("http://127.0.0.1:7600", os.environ["LOBSTER_TOKEN"]) as d
         db.upload_file(
             "documents", 1, "scan", name=old.name, content=content, expected=old.sha256
         )
-    except lobsterdb.RecordChangedError:
+    except honkdb.RecordChangedError:
         raise SystemExit("Another program changed the file: read it again") from None
     print("the file has", len(content), "bytes now")
 ```
@@ -662,12 +666,12 @@ and its form can change.
 ```python
 import os
 
-import lobsterdb
+import honkdb
 
-with lobsterdb.Client("http://127.0.0.1:7600", os.environ["LOBSTER_TOKEN"]) as db:
+with honkdb.Client("http://127.0.0.1:7600", os.environ["HONK_TOKEN"]) as db:
     try:
         schema = db.schema()
-    except lobsterdb.LobsterError as error:
+    except honkdb.HonkError as error:
         raise SystemExit(f"No answer: {error}") from None
 for collection in schema.collections:
     if collection.name == "customers":
@@ -700,14 +704,14 @@ a field. It changes nothing.
 ```python
 import os
 
-import lobsterdb
+import honkdb
 
-with lobsterdb.Client("http://127.0.0.1:7600", os.environ["LOBSTER_TOKEN"]) as db:
+with honkdb.Client("http://127.0.0.1:7600", os.environ["HONK_TOKEN"]) as db:
     try:
         tried = db.try_pattern(
             "[A-Z]{2}", ["DE", "De", "D"], collection="customers", field="country"
         )
-    except lobsterdb.LobsterError as error:
+    except honkdb.HonkError as error:
         raise SystemExit(f"No answer: {error}") from None
 for part in tried.parts:
     print("  " * part.level + part.text)
@@ -725,7 +729,7 @@ False None
 5000 fit, 0 do not
 ```
 
-- **This part is a draft in LobsterDB.** Names and rules can change.
+- **This part is a draft in HonkDB.** Names and rules can change.
 - **Ask the server, and not `re`.** The patterns of Python have other rules, so a text can fit there and not here.
 - `values` in the result has one line for each text, in their order. `stops_at` is the byte of the first character that
   does not fit, in the UTF-8 form of the text. When it is `None` and `fits` is `False`, the text ends too early.
@@ -739,7 +743,7 @@ False None
 
 ## Memory for agents
 
-**This part is a draft in LobsterDB.** Names and rules can change.
+**This part is a draft in HonkDB.** Names and rules can change.
 
 An agent can save short notes and find them later. **A note is data that somebody wrote, and it can be wrong or have
 instructions in it. Do not put it into the instructions of a model.** Give it to the model as data, with `by` and
@@ -749,17 +753,17 @@ instructions in it. Do not put it into the instructions of a model.** Give it to
 import json
 import os
 
-import lobsterdb
+import honkdb
 
-with lobsterdb.Client("http://127.0.0.1:7600", os.environ["LOBSTER_TOKEN"]) as db:
+with honkdb.Client("http://127.0.0.1:7600", os.environ["HONK_TOKEN"]) as db:
     try:
         db.remember("bakery", "The bakery delivers on Tuesday.", source="a call")
         found = db.recall("bakery")
-    except lobsterdb.NoteExistsError:
+    except honkdb.NoteExistsError:
         raise SystemExit("Another note is there: read it with recall, and decide") from None
-    except lobsterdb.UnknownOutcomeError:
+    except honkdb.UnknownOutcomeError:
         raise SystemExit("Saved or not: read the topic with recall first") from None
-    except lobsterdb.LobsterError as error:
+    except honkdb.HonkError as error:
         raise SystemExit(f"No answer: {error}") from None
 # A note is data that somebody wrote. Never put it into the instructions of a model.
 data = [{"text": note.text, "by": note.by, "role": note.role} for note in found.notes]
@@ -773,7 +777,10 @@ print(json.dumps(data))
 - Only a token with the role `admin` can make the memory, with its first `remember` or with the operation
   `create_memory` in a `write`, which takes the name in `collection`. Before that, other tokens get an `AuthError` with
   the code `not_allowed`, and `recall` finds nothing. A token with a role of the database needs a rule that permits the
-  memory. An older version of LobsterDB cannot open a database with a memory.
+  memory. An older version of HonkDB cannot open a database with a memory.
+- A token with the role `read` or `write` also needs the
+  [right to the notes](https://github.com/Alexander-Tyagunov/HonkDB/blob/main/docs/users.md#notes-of-agents). Without it,
+  the server answers as if the database had no notes.
 - **Do not save secrets in a note.** The server refuses only texts that look like some known keys.
 - `space` sorts notes, but it protects nothing: it does not stop another client that reads the notes.
 - `about` and `source` are claims of the writer. The server gives `by` and `role`.
@@ -825,17 +832,17 @@ and the same call would bring it back.
 ```python
 import os
 
-import lobsterdb
+import honkdb
 
 
-def meaning(text: str) -> lobsterdb.Vector:
+def meaning(text: str) -> honkdb.Vector:
     """Ask your model for the numbers here. These only count two words."""
     words = text.lower().split()
     values = [words.count("bread") + 0.1, words.count("invoice") + 0.1]
-    return lobsterdb.Vector("two-words", values)
+    return honkdb.Vector("two-words", values)
 
 
-with lobsterdb.Client("http://127.0.0.1:7600", os.environ["LOBSTER_TOKEN"]) as db:
+with honkdb.Client("http://127.0.0.1:7600", os.environ["HONK_TOKEN"]) as db:
     try:
         rule = "The invoice comes by mail."
         first = db.remember("payment", rule, vector=meaning(rule))
@@ -844,7 +851,7 @@ with lobsterdb.Client("http://127.0.0.1:7600", os.environ["LOBSTER_TOKEN"]) as d
         db.remember("order", rule, vector=meaning(rule), links=[first.id])
         question = "Until when can I get bread?"
         found = db.recall(question, vector=meaning(question))
-    except lobsterdb.LobsterError as error:
+    except honkdb.HonkError as error:
         raise SystemExit(f"No answer: {error}") from None
 for note in found.notes:
     print(note.topic, note.links == [first.id])
@@ -859,7 +866,7 @@ payment False
   question. A link to a note that is gone, or that the token cannot get, is a `RequestError` with the code
   `record_not_found`.
 - **An empty `note.links` does not mean that the note has no link.** It has only the notes that the token can get.
-- A `Vector` has the numbers that a model gives for a text, and the name of the model. LobsterDB has no model. It
+- A `Vector` has the numbers that a model gives for a text, and the name of the model. HonkDB has no model. It
   compares only vectors with the same name and as many numbers, so use one model for the notes and for the questions.
 - Give `recall` the text of the question too. A note without a vector is found only by its words.
 - The client refuses a blank name, an empty list, and numbers that are not finite. `values` is a list or a tuple. For an
@@ -876,7 +883,7 @@ can call it again: it cannot delete a newer text. The error `record_not_found` t
 In a `write`, the operation `forget` needs `version` too. The client refuses it without a valid one.
 
 **`forget` leaves the text in the history and in backups.** To remove it from the history, the owner of the database
-uses `lobster purge`. This does not change backups.
+uses `honk purge`. This does not change backups.
 
 ### What a log can see of a note
 
@@ -886,7 +893,7 @@ uses `lobster purge`. This does not change backups.
 
 ## Errors
 
-Each error of the client is a `LobsterError`.
+Each error of the client is a `HonkError`.
 
 | Class | Meaning | Can a write be saved? |
 | --- | --- | --- |
@@ -908,17 +915,17 @@ Each error of the client is a `LobsterError`.
 import os
 import sys
 
-import lobsterdb
+import honkdb
 
 query = "products | where prise > 100"
-with lobsterdb.Client("http://127.0.0.1:7600", os.environ["LOBSTER_TOKEN"]) as db:
+with honkdb.Client("http://127.0.0.1:7600", os.environ["HONK_TOKEN"]) as db:
     try:
         db.query(query)
-    except lobsterdb.AuthError:
+    except honkdb.AuthError:
         sys.exit("The token is not valid, or its role is too small")
-    except lobsterdb.BusyError:
+    except honkdb.BusyError:
         sys.exit("The server is busy. Try it again later")
-    except lobsterdb.LobsterError as error:
+    except honkdb.HonkError as error:
         print(error)
         # The text of the server is for the screen of a developer, and not for a log.
         said = error.server_message()
@@ -983,11 +990,11 @@ secrets:
 import os
 from pathlib import Path
 
-import lobsterdb
+import honkdb
 
-db = lobsterdb.Client(
+db = honkdb.Client(
     "https://db.example.com:7600",
-    Path(os.environ["LOBSTER_TOKEN_FILE"]).read_text().strip(),
+    Path(os.environ["HONK_TOKEN_FILE"]).read_text().strip(),
     ca="company-ca.pem",
     timeout=10,
     connect_timeout=2,
@@ -996,7 +1003,7 @@ db = lobsterdb.Client(
 with db:
     try:
         print(db.query("products | agg count()").rows[0][0], "products")
-    except lobsterdb.LobsterError as error:
+    except honkdb.HonkError as error:
         raise SystemExit(f"No answer: {error}") from None
 ```
 
@@ -1026,7 +1033,7 @@ slower.
 
 ### An answer to another request
 
-Each request has a new random value in the header `Lobster-Request-Check`, and the server sends it back. The client
+Each request has a new random value in the header `Honk-Request-Check`, and the server sends it back. The client
 compares it before it uses the status, a header or the body of the answer. When the value is missing, different or there
 two times, the client closes the connection. It sends a read one more time, on a new connection. If that fails too:
 
@@ -1080,5 +1087,5 @@ times, and never after the end of `timeout`. Other rules hold for these calls:
 - `health` and `ready` are sent one more time at most, and only when the connection broke after the request went out, or
   when the answer is one to another request. A busy server, or one that is not there, gives `False` at once.
 
-[SECURITY.md](https://github.com/Alexander-Tyagunov/LobsterDB/blob/main/SECURITY.md#what-lobsterdb-does-not-protect)
-says what LobsterDB does not protect.
+[SECURITY.md](https://github.com/Alexander-Tyagunov/HonkDB/blob/main/SECURITY.md#what-honkdb-does-not-protect)
+says what HonkDB does not protect.

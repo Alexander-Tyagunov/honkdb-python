@@ -7,12 +7,12 @@ import os
 import random
 import unittest
 
-import lobsterdb
-from lobsterdb import ProtocolError
-from lobsterdb._decode import read_json
+import honkdb
+from honkdb import ProtocolError
+from honkdb._decode import read_json
 from support import MARKER, WRITE, Attack, answer, both
 
-ROUNDS = int(os.environ.get("LOBSTER_ROUNDS", "20000"))
+ROUNDS = int(os.environ.get("HONK_ROUNDS", "20000"))
 SAVED = '"inserted_ids":["1"]'
 STATS = '"stats":{"rows":1,"truncated":false}'
 JSON = '{"a":1,"a":{"b":[{"c":1.5,"c":2.5}]}}'
@@ -50,7 +50,7 @@ class Names(Attack):
         """The outcome of a write is unknown. Returns the reason."""
         with self.subTest(text, status=status):
             return self.fails(
-                lobsterdb.UnknownOutcomeError, lambda: self.ask(kind, text, write, status)
+                honkdb.UnknownOutcomeError, lambda: self.ask(kind, text, write, status)
             ).detail
 
     @both
@@ -68,7 +68,7 @@ class Names(Attack):
                 self.assertEqual(self.leaves_open(kind, text, status), "repeated_name")
                 self.refuses(kind, text, query, status)
         good = '{"error":{"code":"not_unique","message":"code","more":[{"a":1},{"a":1}]}}'
-        error = self.fails(lobsterdb.RequestError, lambda: self.ask(kind, good, write, 409))
+        error = self.fails(honkdb.RequestError, lambda: self.ask(kind, good, write, 409))
         self.assertEqual(error.code, "not_unique")
 
     @both
@@ -76,7 +76,7 @@ class Names(Attack):
         text = '{"error":{"code":"in_progress","code":"not_unique","message":"x"}}'
         server = self.false(answer(text.encode(), 409))
         with kind(server.url, MARKER, reuse_connections=False) as client:
-            self.fails(lobsterdb.UnknownOutcomeError, lambda: write(client))
+            self.fails(honkdb.UnknownOutcomeError, lambda: write(client))
             self.fails(ProtocolError, lambda: query(client))
 
     @both

@@ -68,7 +68,7 @@ class Param:
 class Vector:
     """The meaning of a text as numbers, for a note and for ``recall``.
 
-    The numbers come from a model of your program. LobsterDB compares only vectors with the same
+    The numbers come from a model of your program. HonkDB compares only vectors with the same
     ``model`` and as many numbers. Keep a vector as private as its text.
     """
 
@@ -109,7 +109,7 @@ class Missing(enum.Enum):
     MISSING = "missing"
 
 
-class LobsterError(Exception):
+class HonkError(Exception):
     """The base of all errors of this package.
 
     ``code`` is the code of the server, or one of this package when ``status`` is ``None``.
@@ -159,17 +159,17 @@ class LobsterError(Exception):
 
 
 def _rebuild(
-    kind: type[LobsterError],
+    kind: type[HonkError],
     code: str,
     operation: str | None,
     status: int | None,
     detail: str | None,
     request_id: str | None,
-) -> LobsterError:
+) -> HonkError:
     return kind(code, operation=operation, status=status, detail=detail, request_id=request_id)
 
 
-E = TypeVar("E", bound=LobsterError)
+E = TypeVar("E", bound=HonkError)
 
 
 def inner(error: E) -> E:
@@ -190,31 +190,31 @@ def too_large(what: str, limit: int, advice: str) -> ProtocolError:
     return inner(ProtocolError("answer_too_large", detail=detail))
 
 
-class ConfigError(LobsterError):
+class ConfigError(HonkError):
     """The settings of the client or an argument are not valid. Nothing was changed."""
 
     default_code = "invalid_argument"
 
 
-class ConnectionFailed(LobsterError):
+class ConnectionFailed(HonkError):
     """There is no connection to the server, or it broke during a read."""
 
     default_code = "connection_failed"
 
 
-class RequestTimeout(LobsterError):
+class RequestTimeout(HonkError):
     """The time for the operation is over. For a write, see :class:`UnknownOutcomeError`."""
 
     default_code = "timeout"
 
 
-class AuthError(LobsterError):
+class AuthError(HonkError):
     """The token is not valid, or its role is not sufficient."""
 
     default_code = "not_allowed"
 
 
-class RequestError(LobsterError):
+class RequestError(HonkError):
     """The server refused the request. Nothing was saved."""
 
     default_code = "request_refused"
@@ -238,7 +238,7 @@ class NoteExistsError(RequestError):
     default_code = "note_exists"
 
 
-class RecordChangedError(LobsterError):
+class RecordChangedError(HonkError):
     """Another program changed the record after the read, so the server saved nothing.
 
     The values in ``expected`` are not those of the record any more. Read the record again before
@@ -248,7 +248,7 @@ class RecordChangedError(LobsterError):
     default_code = "record_changed"
 
 
-class BusyError(LobsterError):
+class BusyError(HonkError):
     """The server is busy, or the token sent too many requests. Nothing was saved.
 
     The client already repeated a read. It never repeats a write, but the caller can.
@@ -257,7 +257,7 @@ class BusyError(LobsterError):
     default_code = "busy"
 
 
-class SavedAnswerUnavailableError(LobsterError):
+class SavedAnswerUnavailableError(HonkError):
     """The write is saved, but the server cannot show its answer. Do not send it again.
 
     An earlier try of this call saved it. Since then, the token lost a right that the answer needs.
@@ -267,19 +267,19 @@ class SavedAnswerUnavailableError(LobsterError):
     default_code = "saved_answer_unavailable"
 
 
-class ServerError(LobsterError):
+class ServerError(HonkError):
     """The server could not complete the request."""
 
     default_code = "internal"
 
 
-class ProtocolError(LobsterError):
-    """The answer is not one of a LobsterDB server, or not one to this request."""
+class ProtocolError(HonkError):
+    """The answer is not one of a HonkDB server, or not one to this request."""
 
     default_code = "invalid_answer"
 
 
-class UnknownOutcomeError(LobsterError):
+class UnknownOutcomeError(HonkError):
     """A write was sent, and nobody knows if the server saved it.
 
     Read the data before you send the write again. ``reason`` is the code of the problem. It can
@@ -472,7 +472,7 @@ class DryRunResult:
     outside: str | None = field(default=None, repr=False)
     """A text for a person: what keeps the old name after a rename, such as other programs."""
     older_versions: str | None = field(default=None, repr=False)
-    """A text for a person: older versions of LobsterDB cannot open the database after this."""
+    """A text for a person: older versions of HonkDB cannot open the database after this."""
     reuse_risk: str | None = field(default=None, repr=False)
     """A text for a person: the risk of ``reuse_names``."""
     notes: list[SavedNote] | None = field(default_factory=list)

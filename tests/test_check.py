@@ -1,4 +1,4 @@
-"""Lobster-Request-Check: the client uses an answer only when it is the one to its request."""
+"""Honk-Request-Check: the client uses an answer only when it is the one to its request."""
 
 from __future__ import annotations
 
@@ -12,12 +12,12 @@ from collections.abc import Callable
 from pathlib import Path
 from unittest import mock
 
-import lobsterdb
-from lobsterdb import ProtocolError, UnknownOutcomeError
-from lobsterdb._http import CHECK_FAILED, Answer
+import honkdb
+from honkdb import ProtocolError, UnknownOutcomeError
+from honkdb._http import CHECK_FAILED, Answer
 from support import MARKER, OK, WRITE, Attack, answer, both, check_of, result, with_check
 
-LINE = b"Lobster-Request-Check: "
+LINE = b"Honk-Request-Check: "
 OTHER = b"0123456789abcdef" * 2
 ERROR = {"error": {"code": "not_unique", "message": "PRIVATE"}}
 FILE = ("Content-Disposition: attachment; filename*=UTF-8''a.txt",)
@@ -51,16 +51,16 @@ WRONG = {
     "quotes": add(LINE + b'"%s"\r\n'),
     "too short": lambda data, value: with_check(data, value[:-1]),
     "too long": add(LINE + b"%s0\r\n"),
-    "another name": add(b"Lobster-Request-Checks: %s\r\n"),
-    "a name with _": add(b"Lobster_Request_Check: %s\r\n"),
+    "another name": add(b"Honk-Request-Checks: %s\r\n"),
+    "a name with _": add(b"Honk_Request_Check: %s\r\n"),
     "only in the early answer": lambda data, value: (
         b"HTTP/1.1 103 Early\r\n" + LINE + value + b"\r\n\r\n" + data
     ),
-    "only in the body": lambda _, value: answer({"Lobster-Request-Check": value.decode()}),
+    "only in the body": lambda _, value: answer({"Honk-Request-Check": value.decode()}),
 }
 RIGHT = {
     "small letters in the name": add(LINE.lower() + b"%s\r\n"),
-    "spaces around the value": add(b"Lobster-Request-Check:\t %s \t\r\n"),
+    "spaces around the value": add(b"Honk-Request-Check:\t %s \t\r\n"),
 }
 
 
@@ -68,7 +68,7 @@ class Check(Attack):
     def reply(self, change: Callable[[bytes, bytes], bytes], data: bytes):
         return self.false(lambda request, _: change(data, check_of(request)), has_check=False)
 
-    def is_empty(self, error: lobsterdb.LobsterError) -> None:
+    def is_empty(self, error: honkdb.HonkError) -> None:
         """The error has nothing of the answer."""
         self.assertIsNone(error.status)
         self.assertIsNone(error.request_id)
@@ -111,7 +111,7 @@ class Check(Attack):
             with kind(silent.url, MARKER, retries=0) as client:
                 try:
                     call(client)
-                except lobsterdb.LobsterError:
+                except honkdb.HonkError:
                     pass
             self.assertEqual(len(silent.requests), count + 1)
         requests = server.requests + silent.requests
@@ -136,7 +136,7 @@ class Check(Attack):
             "409": answer(ERROR, 409),
             "503": answer(ERROR, 503, "Retry-After: 9"),
             "a redirect": answer(b"", 302, "Location: http://127.0.0.1:1/"),
-            "a proxy": answer(b"PRIVATE", 502, kind="text/html", is_lobster=False),
+            "a proxy": answer(b"PRIVATE", 502, kind="text/html", is_honk=False),
             "an empty answer": b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n",
         }
         for name, change in WRONG.items():
@@ -146,7 +146,7 @@ class Check(Attack):
                     with kind(server.url, MARKER, retries=5) as client:
                         error = self.fails(ProtocolError, lambda c=client: c.query("things"))
                     self.assertEqual(error.code, CHECK_FAILED)
-                    self.assertIn("must support Lobster-Request-Check", str(error))
+                    self.assertIn("must support Honk-Request-Check", str(error))
                     self.is_empty(error)
                     # One repeat, and on a new connection.
                     self.assertEqual((len(server.requests), server.connections), (2, 2))
@@ -230,7 +230,7 @@ class Check(Attack):
             client.query("things")
             try:
                 return call(client), server
-            except lobsterdb.LobsterError as error:
+            except honkdb.HonkError as error:
                 self.check_no_token(error)
                 return error, server
 
@@ -272,7 +272,7 @@ class Check(Attack):
                 try:
                     got = call(client)
                     found = getattr(got, "rows", got)
-                except lobsterdb.LobsterError as error:
+                except honkdb.HonkError as error:
                     found = error.code
             return found, len(server.requests)
 
@@ -312,11 +312,11 @@ class Check(Attack):
             server = self.false(OK)
             server.close()
             with kind(server.url, MARKER, retries=5) as client:
-                with mock.patch("lobsterdb._call.random.uniform", return_value=0) as wait:
+                with mock.patch("honkdb._call.random.uniform", return_value=0) as wait:
                     self.assertFalse(getattr(client, name)())
                 wait.assert_not_called()
-                with mock.patch("lobsterdb._call.random.uniform", return_value=0) as wait:
-                    self.fails(lobsterdb.ConnectionFailed, lambda c=client: c.query("things"))
+                with mock.patch("honkdb._call.random.uniform", return_value=0) as wait:
+                    self.fails(honkdb.ConnectionFailed, lambda c=client: c.query("things"))
                 self.assertEqual(wait.call_count, 5)
 
     @both
@@ -328,7 +328,7 @@ class Check(Attack):
         server = self.false(slow, has_check=False)
         start = time.monotonic()
         with kind(server.url, MARKER, timeout=0.5) as client:
-            self.fails(lobsterdb.LobsterError, lambda: client.query("things"))
+            self.fails(honkdb.HonkError, lambda: client.query("things"))
         self.assertLess(time.monotonic() - start, 2)
 
     def test_the_repeat_uses_no_idle_connection(self) -> None:
@@ -340,7 +340,7 @@ class Check(Attack):
             return OK if count == 3 else with_check(OK, check_of(request))
 
         server = self.false(reply, has_check=False)
-        with lobsterdb.Client(server.url, MARKER) as client:
+        with honkdb.Client(server.url, MARKER) as client:
             both_ = [threading.Thread(target=client.query, args=("things",)) for _ in range(2)]
             for one in both_:
                 one.start()
@@ -351,7 +351,7 @@ class Check(Attack):
         self.assertEqual((len(server.requests), server.connections), (4, 3))
 
         async def run() -> None:
-            async with lobsterdb.AsyncClient(second.url, MARKER) as client:
+            async with honkdb.AsyncClient(second.url, MARKER) as client:
                 await asyncio.gather(client.query("things"), client.query("things"))
                 self.assertEqual(second.connections, 2)
                 await client.query("things")

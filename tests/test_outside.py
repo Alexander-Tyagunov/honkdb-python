@@ -13,8 +13,8 @@ import time
 from collections.abc import Callable
 from unittest import mock
 
-import lobsterdb
-from lobsterdb import _call, _decode
+import honkdb
+from honkdb import _call, _decode
 from support import MARKER, OK, WRITE, both
 from test_keys import INFO, SAVED, Base, kinds_of, refusal
 
@@ -41,15 +41,15 @@ class Outside(Base):
         port = self.closed_port()
 
         def no_server() -> None:
-            with lobsterdb.Client(f"http://127.0.0.1:{port}", MARKER, retries=0) as client:
+            with honkdb.Client(f"http://127.0.0.1:{port}", MARKER, retries=0) as client:
                 client.query("log")
 
         def closed() -> None:
-            client = lobsterdb.Client(f"http://127.0.0.1:{port}", MARKER)
+            client = honkdb.Client(f"http://127.0.0.1:{port}", MARKER)
             client.close()
             client.query("log")
 
-        def fail(error: lobsterdb.LobsterError) -> Callable[[], object]:
+        def fail(error: honkdb.HonkError) -> Callable[[], object]:
             def run() -> None:
                 raise error
 
@@ -58,11 +58,11 @@ class Outside(Base):
         return {
             "no_server": no_server,
             "closed": closed,
-            "timeout": fail(lobsterdb.RequestTimeout(operation="log")),
-            "changed": fail(lobsterdb.RecordChangedError(operation="log")),
-            "protocol": fail(lobsterdb.ProtocolError(operation="log")),
-            "refused": fail(lobsterdb.BusyError(operation="log", status=503)),
-            "unknown": fail(lobsterdb.UnknownOutcomeError(operation="log")),
+            "timeout": fail(honkdb.RequestTimeout(operation="log")),
+            "changed": fail(honkdb.RecordChangedError(operation="log")),
+            "protocol": fail(honkdb.ProtocolError(operation="log")),
+            "refused": fail(honkdb.BusyError(operation="log", status=503)),
+            "unknown": fail(honkdb.UnknownOutcomeError(operation="log")),
         }
 
     def on_signal(self, function: Callable[[], object]) -> list[BaseException]:
@@ -90,8 +90,8 @@ class Outside(Base):
 
     def check(self, name: str, action: Callable[[], object], errors: list[BaseException]) -> None:
         """An open write has an unknown outcome, and the error of the program is its cause."""
-        error = self.fails(lobsterdb.LobsterError, action)
-        self.assertIs(type(error), lobsterdb.UnknownOutcomeError)
+        error = self.fails(honkdb.HonkError, action)
+        self.assertIs(type(error), honkdb.UnknownOutcomeError)
         self.assertEqual((error.operation, error.code), (name, "unknown_outcome"))
         self.assertIsNone(error.status)
         self.assertEqual(len(errors), 1)
@@ -108,7 +108,7 @@ class Outside(Base):
                     )
                     with (
                         self.subTest(what=what, name=name, write_keys=write_keys),
-                        lobsterdb.Client(server.url, MARKER, write_keys=write_keys) as client,
+                        honkdb.Client(server.url, MARKER, write_keys=write_keys) as client,
                     ):
                         self.check(name, lambda f=call, c=client: f(c), errors)
                         writes = [one for one in server.requests if one.startswith(b"P")]
@@ -121,7 +121,7 @@ class Outside(Base):
                 server = self.serve(lambda: None, SAVED, info=[INFO, self.slow])
                 with (
                     self.subTest(what=what, name=name),
-                    lobsterdb.Client(server.url, MARKER, write_keys=True) as client,
+                    honkdb.Client(server.url, MARKER, write_keys=True) as client,
                 ):
                     self.check(name, lambda f=CALLS[name], c=client: f(c), errors)
                 self.assertEqual(kinds_of(server), kinds)
@@ -133,10 +133,10 @@ class Outside(Base):
                 server = self.serve(SAVED, info=[self.slow])
                 with (
                     self.subTest(what=what, name=name),
-                    lobsterdb.Client(server.url, MARKER, write_keys=True) as client,
+                    honkdb.Client(server.url, MARKER, write_keys=True) as client,
                 ):
                     error = self.fails(
-                        lobsterdb.LobsterError, lambda f=CALLS[name], c=client: f(c)
+                        honkdb.HonkError, lambda f=CALLS[name], c=client: f(c)
                     )
                     self.assertIs(error, errors[0])
                     self.assertNotEqual(error.operation, name)
@@ -157,9 +157,9 @@ class Outside(Base):
             with (
                 self.subTest(what=what),
                 kind(server.url, MARKER) as client,
-                mock.patch("lobsterdb._http.Answer.feed", stop),
+                mock.patch("honkdb._http.Answer.feed", stop),
             ):
-                error = self.fails(lobsterdb.LobsterError, lambda c=client: edit(c))
+                error = self.fails(honkdb.HonkError, lambda c=client: edit(c))
                 self.assertIs(error, errors[0])
             self.assertEqual(kinds_of(server), "rWr")
 
@@ -179,7 +179,7 @@ class Outside(Base):
             with (
                 self.subTest(what=what),
                 kind(server.url, MARKER) as client,
-                mock.patch("lobsterdb._decode._object", stop),
+                mock.patch("honkdb._decode._object", stop),
             ):
                 self.check("write", lambda c=client: c.write(WRITE), errors)
 
@@ -201,7 +201,7 @@ class Outside(Base):
                     with (
                         self.subTest(what=what, name=name, write_keys=write_keys),
                         kind(server.url, MARKER, write_keys=write_keys) as client,
-                        mock.patch("lobsterdb._http.Answer.feed", stop),
+                        mock.patch("honkdb._http.Answer.feed", stop),
                     ):
                         self.check(name, lambda f=CALLS[name], c=client: f(c), errors)
                         self.assertEqual(kinds_of(server).count("W"), 1)
@@ -241,7 +241,7 @@ class Outside(Base):
                     return {"n": 2}
 
                 error = self.fails(
-                    lobsterdb.LobsterError, lambda c=client: c.edit("b", 1, ["n"], change)
+                    honkdb.HonkError, lambda c=client: c.edit("b", 1, ["n"], change)
                 )
                 self.assertNotEqual(error.operation, "edit")
                 self.assertEqual((len(runs), kinds_of(server)), (1, "r"))
@@ -251,8 +251,8 @@ class Outside(Base):
         for name in ("health", "ready"):
             errors = self.on_signal(self.functions()["no_server"])
             server = self.false(lambda *_: self.slow())
-            with lobsterdb.Client(server.url, MARKER) as client:
-                with self.assertRaises(lobsterdb.ConnectionFailed) as caught:
+            with honkdb.Client(server.url, MARKER) as client:
+                with self.assertRaises(honkdb.ConnectionFailed) as caught:
                     getattr(client, name)()
             self.assertIs(caught.exception, errors[0])
             self.assertEqual(len(server.requests), 1)
@@ -260,13 +260,13 @@ class Outside(Base):
     def test_a_read(self) -> None:
         errors = self.on_signal(self.functions()["no_server"])
         server = self.false(lambda *_: self.slow())
-        with lobsterdb.Client(server.url, MARKER) as client:
-            error = self.fails(lobsterdb.ConnectionFailed, lambda: client.query("b"))
+        with honkdb.Client(server.url, MARKER) as client:
+            error = self.fails(honkdb.ConnectionFailed, lambda: client.query("b"))
         self.assertIs(error, errors[0])
         self.assertEqual(len(server.requests), 1)
 
     def test_an_error_of_the_client_itself_has_no_cause(self) -> None:
-        with lobsterdb.Client(f"http://127.0.0.1:{self.closed_port()}", MARKER) as client:
+        with honkdb.Client(f"http://127.0.0.1:{self.closed_port()}", MARKER) as client:
             for _ in range(2):
-                error = self.fails(lobsterdb.ConnectionFailed, lambda: client.write(WRITE))
+                error = self.fails(honkdb.ConnectionFailed, lambda: client.write(WRITE))
                 self.assertEqual((error.operation, error.__cause__), ("write", None))

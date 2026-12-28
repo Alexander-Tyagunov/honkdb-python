@@ -10,14 +10,14 @@ from pathlib import Path
 
 from test_package import FILES, PRIVATE, SOURCE, VERSION
 
-NAME = f"lobsterdb-{VERSION}"
+NAME = f"honkdb-{VERSION}"
 ABOUT = f"{NAME}.dist-info"
 WHEEL = [
-    *(f"lobsterdb/{name}" for name in FILES),
+    *(f"honkdb/{name}" for name in FILES),
     *(f"{ABOUT}/{name}" for name in ("METADATA", "RECORD", "WHEEL", "licenses/LICENSE")),
 ]
 SDIST = [
-    *(f"{NAME}/src/lobsterdb/{name}" for name in FILES),
+    *(f"{NAME}/src/honkdb/{name}" for name in FILES),
     *(f"{NAME}/{name}" for name in ("LICENSE", "PKG-INFO", "README.md", "pyproject.toml")),
 ]
 
@@ -48,8 +48,8 @@ def check(found: dict[str, bytes], expected: list[str]) -> None:
     for name, content in found.items():
         if PRIVATE.search(content.decode("utf-8")):
             raise SystemExit(f"private data in {name}")
-        source = SOURCE / "lobsterdb" / name.rpartition("/")[2]
-        if "/lobsterdb/" in f"/{name}" and content != source.read_bytes():
+        source = SOURCE / "honkdb" / name.rpartition("/")[2]
+        if "/honkdb/" in f"/{name}" and content != source.read_bytes():
             raise SystemExit(f"{name} is not the file of this folder")
 
 

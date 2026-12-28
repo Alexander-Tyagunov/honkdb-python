@@ -9,7 +9,7 @@ import re
 from collections.abc import Callable
 from typing import Any
 
-import lobsterdb
+import honkdb
 from support import MARKER, Attack, answer, both, result, silence
 from test_add_fields import SAVED, TRIED, is_read, refusal
 from test_keys_real import INSERT, KeysReal, is_write
@@ -20,7 +20,7 @@ LINE = {"collection": "a", "field": "b", "to": "c", "rules_changed": 1, "links_c
 READ = result([["1", "5"]], "int", "int", columns=["id", "n"])
 INFO = answer({"version": "9", "idempotency": {"seconds": 3600}})
 GONE = "saved_answer_unavailable"
-NO_ANSWER = lobsterdb.SavedAnswerUnavailableError
+NO_ANSWER = honkdb.SavedAnswerUnavailableError
 TEXTS = ("outside", "older_versions", "reuse_risk")
 
 
@@ -37,12 +37,12 @@ class Names(Attack):
             server = self.false(answer(body | {"renamed": [LINE, whole]}))
             with kind(server.url, MARKER) as client:
                 one, two = getattr(client, call)([RENAME, WHOLE]).renamed
-            self.assertEqual(one, lobsterdb.Renamed("a", "b", "c", 1, 2, None, None))
-            self.assertEqual(two, lobsterdb.Renamed("a", None, "c", 1, 2, ["r"], ["x"], {"new": 1}))
+            self.assertEqual(one, honkdb.Renamed("a", "b", "c", 1, 2, None, None))
+            self.assertEqual(two, honkdb.Renamed("a", None, "c", 1, 2, ["r"], ["x"], {"new": 1}))
 
     @both
     def test_names_that_the_server_does_not_tell(self, kind) -> None:
-        replayed = "Lobster-Replayed: yes"
+        replayed = "Honk-Replayed: yes"
         for body, call, header, change, wanted in (
             (SAVED, "write", "X-A: 1", RENAME, None),
             (SAVED, "write", "X-A: 1", WHOLE, None),
@@ -66,8 +66,8 @@ class Names(Attack):
         wrong += [LINE | {"roles_not_changed": None}, LINE | {"links_changed": "2"}, 1]
         for line in wrong:
             for body, call, error in (
-                (SAVED, "write", lobsterdb.UnknownOutcomeError),
-                (TRIED, "dry_run", lobsterdb.ProtocolError),
+                (SAVED, "write", honkdb.UnknownOutcomeError),
+                (TRIED, "dry_run", honkdb.ProtocolError),
             ):
                 server = self.false(answer(body | {"renamed": [line]}))
                 with self.subTest(line=line), kind(server.url, MARKER) as client:
@@ -85,7 +85,7 @@ class Names(Attack):
         with kind(self.false(answer(saved)).url, MARKER) as client:
             done = client.write([{"op": "undo", "change": 1}])
         self.assertEqual((done.note, done.schema_kept), (MARKER, True))
-        server = self.false(repeating(answer(saved, 200, "Lobster-Replayed: yes")))
+        server = self.false(repeating(answer(saved, 200, "Honk-Replayed: yes")))
         with kind(server.url, MARKER, write_keys=True) as client:
             self.assertEqual(client.write([RENAME]).note, MARKER)
         for one in (got, done):
@@ -99,7 +99,7 @@ class Names(Attack):
         self.assertEqual((got.roles_changed, got.schema_kept), (None, False))
         for name in (*TEXTS, "roles_changed", "schema_kept"):
             with kind(self.false(answer(TRIED | {name: 1, "x": MARKER})).url, MARKER) as client:
-                self.fails(lobsterdb.ProtocolError, lambda c=client: c.dry_run([RENAME]))
+                self.fails(honkdb.ProtocolError, lambda c=client: c.dry_run([RENAME]))
 
     @both
     def test_the_client_never_adds_reuse_names(self, kind) -> None:
@@ -107,7 +107,7 @@ class Names(Attack):
             server = self.false(refusal(status, code))
             with kind(server.url, MARKER) as client:
                 for call in (client.dry_run, client.write, client.write):
-                    error = self.fails(lobsterdb.LobsterError, lambda c=call: c([RENAME]))
+                    error = self.fails(honkdb.HonkError, lambda c=call: c([RENAME]))
                     self.assertEqual(error.code, code)
                     self.assertNotIn("reuse", str(error))
             self.assertEqual(len(server.requests), 3)
@@ -126,7 +126,7 @@ class Names(Attack):
             for name, value in itertools.product((*operations, "set_computed"), wrong):
                 changes = [INSERT[0], {"op": name, "collection": "things", "reuse_names": value}]
                 for call in (client.write, client.dry_run):
-                    error = self.fails(lobsterdb.ConfigError, lambda c=call, x=changes: c(x))
+                    error = self.fails(honkdb.ConfigError, lambda c=call, x=changes: c(x))
                     self.assertIn("in change 2, reuse_names must be", str(error))
         self.assertEqual(server.requests, [])
 
@@ -165,7 +165,7 @@ class NoAnswer(Attack):
                     self.assertEqual(error.server_message().message, MARKER)
                     self.assertIs(type(pickle.loads(pickle.dumps(error))), NO_ANSWER)
                     # A program that catches one of these must not get it by accident.
-                    for other in (lobsterdb.RequestError, lobsterdb.UnknownOutcomeError):
+                    for other in (honkdb.RequestError, honkdb.UnknownOutcomeError):
                         self.assertNotIsInstance(error, other)
                     writes = [one for one in server.requests if not is_read(one)]
                     keys = {re.search(rb"Idempotency-Key: (\S+)", one)[1] for one in writes}
@@ -175,31 +175,31 @@ class NoAnswer(Attack):
     @both
     def test_only_with_a_key_and_its_status(self, kind) -> None:
         good = refusal(409, GONE)
-        other = answer({"error": {"code": GONE, "message": "x"}}, 409, is_lobster=False)
+        other = answer({"error": {"code": GONE, "message": "x"}}, 409, is_honk=False)
         odd = [refusal(status, GONE) for status in (400, 403, 410, 500, 503)]
         for has_keys, data in ((False, good), (True, other), *((True, one) for one in odd)):
             server = self.replies(data)
             with kind(server.url, MARKER, write_keys=has_keys) as client:
-                error = self.fails(lobsterdb.UnknownOutcomeError, lambda c=client: c.write(INSERT))
+                error = self.fails(honkdb.UnknownOutcomeError, lambda c=client: c.write(INSERT))
                 self.assertEqual(error.reason, GONE)
             self.assertEqual(sum(map(is_write, server.requests)), 1)
         # A server without keys gets a write without one.
         plain = answer({"version": "1"})
         server = self.false(lambda one, _: plain if one.startswith(b"GET ") else good)
         with kind(server.url, MARKER, write_keys=True) as client:
-            self.fails(lobsterdb.UnknownOutcomeError, lambda: client.write(INSERT))
+            self.fails(honkdb.UnknownOutcomeError, lambda: client.write(INSERT))
         with kind(self.false(good).url, MARKER) as client:
             for call in (lambda: client.query("things"), lambda: client.dry_run(INSERT)):
-                error = self.fails(lobsterdb.RequestError, call)
-                self.assertIs(type(error), lobsterdb.RequestError)
+                error = self.fails(honkdb.RequestError, call)
+                self.assertIs(type(error), honkdb.RequestError)
 
     @both
     def test_the_other_new_codes(self, kind) -> None:
         for status, code, error_kind in (
-            (400, "same_name", lobsterdb.RequestError),
-            (403, "owner_only", lobsterdb.AuthError),
-            (409, "name_retired", lobsterdb.RequestError),
-            (422, "too_many_renames", lobsterdb.RequestError),
+            (400, "same_name", honkdb.RequestError),
+            (403, "owner_only", honkdb.AuthError),
+            (409, "name_retired", honkdb.RequestError),
+            (422, "too_many_renames", honkdb.RequestError),
         ):
             for has_keys in (False, True):
                 server = self.replies(refusal(status, code))
@@ -209,7 +209,7 @@ class NoAnswer(Attack):
             server = self.replies(None, refusal(status, code))
             with kind(server.url, MARKER, write_keys=True) as client:
                 error = self.fails(
-                    lobsterdb.UnknownOutcomeError, lambda c=client: c.write([RENAME])
+                    honkdb.UnknownOutcomeError, lambda c=client: c.write([RENAME])
                 )
                 self.assertNotIn(code, str(error))
 
@@ -220,12 +220,12 @@ class Real(KeysReal):
     # The tests of the class above run in their own file.
     locals().update({name: None for name in vars(KeysReal) if name.startswith("test_")})
 
-    def admin(self, *changes: dict[str, Any]) -> lobsterdb.WriteResult:
-        with lobsterdb.Client(self.server.url, self.server.token) as client:
+    def admin(self, *changes: dict[str, Any]) -> honkdb.WriteResult:
+        with honkdb.Client(self.server.url, self.server.token) as client:
             return client.write(changes)
 
     def rows(self, text: str) -> list[list[Any]]:
-        with lobsterdb.Client(self.server.url, self.server.token) as client:
+        with honkdb.Client(self.server.url, self.server.token) as client:
             return client.query(text).rows
 
     @both
@@ -235,8 +235,8 @@ class Real(KeysReal):
             client.write(INSERT)
             tried = client.dry_run([RENAME, WHOLE])
             wanted = [
-                lobsterdb.Renamed("things", "n", "count", 0, 0, []),
-                lobsterdb.Renamed("things", None, "parts", 0, 0, []),
+                honkdb.Renamed("things", "n", "count", 0, 0, []),
+                honkdb.Renamed("things", None, "parts", 0, 0, []),
             ]
             self.assertEqual(tried.renamed, wanted)
             self.assertTrue(tried.outside and tried.older_versions)
@@ -244,11 +244,11 @@ class Real(KeysReal):
             [newest] = client.history(limit=1).entries
             self.assertEqual(len(newest["renamed"]), 2)
             self.assertEqual(client.query("parts | select count").rows, [[1]])
-            old = self.fails(lobsterdb.RequestError, lambda: client.query("things"))
+            old = self.fails(honkdb.RequestError, lambda: client.query("things"))
             self.assertEqual(old.code, "unknown_name")
             field = {"op": "add_fields", "collection": "parts"}
             field["fields"] = [{"name": "n", "type": "int"}]
-            error = self.fails(lobsterdb.RequestError, lambda: client.write([field]))
+            error = self.fails(honkdb.RequestError, lambda: client.write([field]))
             self.assertEqual(error.code, "name_retired")
 
     @both
@@ -280,23 +280,26 @@ class Real(KeysReal):
     def test_a_right_that_goes_away_before_the_repeat(self, kind) -> None:
         roles = {"op": "set_roles", "roles": [{"name": "own", "rule": "read things; write things"}]}
         less = {"op": "set_roles", "roles": [{"name": "own", "rule": "read things"}]}
-        gone = {"op": "set_roles", "roles": []}
-        # Without the role, the token cannot ask about keys. So the client sends nothing again.
-        lost_role = (lobsterdb.UnknownOutcomeError, 1)
-        for name, change, (error, count) in (
-            ("write", less, (NO_ANSWER, 2)),
-            ("edit", less, (NO_ANSWER, 2)),
-            ("write", gone, lost_role),
-            ("edit", gone, lost_role),
+        # Without the user, the client cannot ask about keys. So it sends nothing again.
+        lost_user = (honkdb.UnknownOutcomeError, 1)
+        for name, is_gone, (error, count) in (
+            ("write", False, (NO_ANSWER, 2)),
+            ("edit", False, (NO_ANSWER, 2)),
+            ("write", True, lost_user),
+            ("edit", True, lost_user),
         ):
             self.setUp()
-            self.admin(INSERT[0], roles)
+            self.admin(INSERT[0])
+            self.server.write_signed(roles)
             token = self.server.add_token("own", "own")
             runs: list[int] = []
 
-            def lost(request: bytes, change=change) -> None:
+            def lost(request: bytes, is_gone=is_gone) -> None:
                 self.forward(request)
-                self.admin(change)
+                if is_gone:
+                    self.server.remove_user("own")
+                else:
+                    self.server.write_signed(less)
 
             relay = self.relay(lost)
             with kind(relay.url, token, write_keys=True) as client:

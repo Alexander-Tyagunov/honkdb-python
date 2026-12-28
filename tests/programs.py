@@ -20,12 +20,12 @@ PIPE = subprocess.PIPE
 PACKAGE = Path(__file__).resolve().parents[1]
 OPENSSL = ("/opt/homebrew/bin/openssl", "/usr/local/bin/openssl", "/usr/bin/openssl")
 PROGRAMS = {
-    "lobster": Path(os.environ.get("LOBSTER_BIN", "LOBSTER_BIN-is-not-set")).resolve(),
+    "honk": Path(os.environ.get("HONK_BIN", "HONK_BIN-is-not-set")).resolve(),
     "openssl": next((Path(path) for path in OPENSSL if Path(path).exists()), Path(OPENSSL[-1])),
     "python": Path(sys.executable),
 }
 # It is empty, and goes away at the end of the tests.
-_HOME = tempfile.TemporaryDirectory(prefix="lobster-sdk-home-")
+_HOME = tempfile.TemporaryDirectory(prefix="honk-sdk-home-")
 atexit.register(_HOME.cleanup)
 _started: list[subprocess.Popen[str]] = []
 
@@ -51,7 +51,7 @@ def start(
 ) -> subprocess.Popen[str]:
     """Starts a program of the list. ``variables`` are all that it gets, with an empty home."""
     if not PROGRAMS[name].is_file():
-        raise FileNotFoundError(f"no program {name}: LOBSTER_BIN must name the server")
+        raise FileNotFoundError(f"no program {name}: HONK_BIN must name the server")
     process = subprocess.Popen(
         [str(PROGRAMS[name]), *map(str, arguments)],
         env={"HOME": _HOME.name, "LC_ALL": "C", **(variables or {})},

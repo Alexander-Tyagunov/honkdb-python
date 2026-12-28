@@ -24,7 +24,7 @@ from ._model import (
     ConfigError,
     ConnectionFailed,
     Hidden,
-    LobsterError,
+    HonkError,
     NoteExistsError,
     ProtocolError,
     RecordChangedError,
@@ -39,7 +39,7 @@ from ._requests import Request
 from ._settings import Limits, check_time
 
 T = TypeVar("T")
-E = TypeVar("E", bound=LobsterError)
+E = TypeVar("E", bound=HonkError)
 
 # The server closes an idle connection after 10 s.
 IDLE_TIME = 5.0
@@ -53,7 +53,8 @@ _NOT_SAVED = set(
     "not_unique broken_link backup_running no_backup_dir cursor_expired key_reused record_changed "
     "roles_can_use note_exists request_too_large wrong_host required check_failed "
     "query_too_large query_timeout result_too_large write_too_large rate_limited busy disk_full "
-    "same_name owner_only name_retired too_many_renames".split()
+    "same_name owner_only name_retired too_many_renames no_views already_used role_in_use "
+    "wrong_signature".split()
 )
 # An earlier try with the same key saved the write. Without a key, it says nothing clear.
 SAVED = "saved_answer_unavailable"
@@ -68,9 +69,9 @@ _NEW_CODE = (
 NOT_UP = (BusyError, ConnectionFailed, RequestTimeout)
 
 
-def _refusal(request: Request[Any], answer: Answer) -> LobsterError:
+def _refusal(request: Request[Any], answer: Answer) -> HonkError:
     status = answer.status
-    kind: type[LobsterError] = ServerError
+    kind: type[HonkError] = ServerError
     detail = None
     code, message = server_error(answer)
     if status < 400:
@@ -110,11 +111,11 @@ def _refusal(request: Request[Any], answer: Answer) -> LobsterError:
 
 def is_of_this_api(answer: Answer) -> bool:
     """A code of another version of the API could have another meaning."""
-    return answer.headers.get(b"lobster-api-version") == b"1"
+    return answer.headers.get(b"honk-api-version") == b"1"
 
 
 def _says_not_saved(answer: Answer) -> bool:
-    """Is it an error of LobsterDB that says that nothing was saved?
+    """Is it an error of HonkDB that says that nothing was saved?
 
     A proxy between the client and the server can send the same status after the server saved the
     data, so the status alone is not sufficient. A code that this client does not know can mean
@@ -144,7 +145,7 @@ def is_of_program(error: BaseException) -> bool:
 
 def is_foreign(error: BaseException) -> bool:
     """Does the error come from outside of this call? An error of this package needs its mark."""
-    return not error._is_inner if isinstance(error, LobsterError) else is_of_program(error)
+    return not error._is_inner if isinstance(error, HonkError) else is_of_program(error)
 
 
 @dataclass(frozen=True, slots=True)
@@ -185,7 +186,7 @@ class Call(Generic[T]):
         # The connection of an export, which the program reads to its end.
         self.kept: Closes | None = None
         # The error that this call decided on. Any other one comes from outside.
-        self.verdict: LobsterError | None = None
+        self.verdict: HonkError | None = None
         self._left: BaseException | None = None
 
     @property
@@ -198,7 +199,7 @@ class Call(Generic[T]):
         """Is this the copy of the process in which the call began?"""
         return os.getpid() != self.process
 
-    def copied(self) -> LobsterError | None:
+    def copied(self) -> HonkError | None:
         """Returns the error that ends the call in a copy of the process.
 
         The other process has the connection and goes on. With both, a write could go out twice.
@@ -227,7 +228,7 @@ class Call(Generic[T]):
         if stop is self._left:
             return stop
         stop = stop.with_traceback(None)
-        if isinstance(stop, LobsterError):
+        if isinstance(stop, HonkError):
             stop._is_inner = False
             if self.is_unknown and stop is not self.verdict:
                 error = UnknownOutcomeError(operation=self.request.operation, detail=OUTSIDE)
@@ -299,7 +300,7 @@ class Call(Generic[T]):
 
         It runs before another request can get the connection.
 
-        Returns ``True`` if the answer is a usual one from LobsterDB and the connection can have
+        Returns ``True`` if the answer is a usual one from HonkDB and the connection can have
         another request.
         """
         can_reuse = self._can_reuse and answer.can_reuse
@@ -309,7 +310,7 @@ class Call(Generic[T]):
             return can_reuse and code is not None
         if not self.has_key():
             # The server repeats only the answer to a write with a key.
-            answer.headers.pop(b"lobster-replayed", None)
+            answer.headers.pop(b"honk-replayed", None)
         self._value = self.request.decode(answer)
         return can_reuse
 
@@ -333,9 +334,9 @@ class Call(Generic[T]):
             raise self.end(error)
         return self._wait(error, answer.headers.get(b"retry-after"))
 
-    def known(self, source: Exception) -> LobsterError:
+    def known(self, source: Exception) -> HonkError:
         """Returns the error as one of this package, with the name of the operation."""
-        if isinstance(source, LobsterError):
+        if isinstance(source, HonkError):
             error = source
         elif not isinstance(source, OSError):
             # An answer that this package did not expect. After a write, the caller must also then
@@ -375,7 +376,7 @@ class Call(Generic[T]):
             source = self.copied() or self.end(self.known(source))
         return self.leave(source)
 
-    def unknown(self, error: LobsterError, more: str = "") -> UnknownOutcomeError:
+    def unknown(self, error: HonkError, more: str = "") -> UnknownOutcomeError:
         return UnknownOutcomeError(
             operation=self.request.operation,
             status=error.status,
@@ -384,7 +385,7 @@ class Call(Generic[T]):
             server=error.server_message(),
         )
 
-    def _wait(self, error: LobsterError, retry_after: bytes | None) -> Wait:
+    def _wait(self, error: HonkError, retry_after: bytes | None) -> Wait:
         if self._count >= self._retries:
             raise self.end(error)
         wait = random.uniform(0, 0.1 * 2**self._count)

@@ -7,7 +7,7 @@ import threading
 import unittest
 from decimal import Decimal
 
-import lobsterdb
+import honkdb
 from support import FalseServer, RealServer, both, idle_of
 from test_examples import forward
 
@@ -57,7 +57,7 @@ class Server(unittest.TestCase):
         with self.client() as client:
             client.write(SCHEMA)
 
-    def client(self, kind=lobsterdb.Client, **options):
+    def client(self, kind=honkdb.Client, **options):
         return kind(self.server.url, self.server.token, **options)
 
     def add(self, **record: object) -> int:
@@ -80,7 +80,7 @@ class Server(unittest.TestCase):
             ready.wait(10)
             try:
                 found[at] = action()
-            except lobsterdb.LobsterError as error:
+            except honkdb.HonkError as error:
                 found[at] = error
 
         threads = [threading.Thread(target=run, args=one) for one in enumerate(actions)]
@@ -114,11 +114,11 @@ class Server(unittest.TestCase):
         with self.client(kind) as client:
             delete = {"op": "delete", "collection": "things", "id": id, "expected": {"n": 2}}
             for call in (client.write, client.dry_run):
-                with self.assertRaises(lobsterdb.RecordChangedError) as caught:
+                with self.assertRaises(honkdb.RecordChangedError) as caught:
                     call([delete])
                 error = caught.exception
                 self.assertEqual((error.code, error.status), ("record_changed", 409))
-                self.assertNotIsInstance(error, lobsterdb.RequestError)
+                self.assertNotIsInstance(error, honkdb.RequestError)
                 self.assertEqual(error.server_message().position, 1)
             client.write([delete | {"expected": {"n": 1}}])
 
@@ -132,7 +132,7 @@ class Server(unittest.TestCase):
                     try:
                         client.edit("things", id, ["n"], lambda one: {"n": one["n"] + 1})
                         break
-                    except lobsterdb.RecordChangedError:
+                    except honkdb.RecordChangedError:
                         # Five runs were not sufficient, and nothing was saved.
                         pass
 
@@ -212,7 +212,7 @@ class Server(unittest.TestCase):
     @both
     def test_a_missing_and_a_hidden_record(self, kind) -> None:
         with self.client(kind) as client:
-            with self.assertRaises(lobsterdb.RequestError) as caught:
+            with self.assertRaises(honkdb.RequestError) as caught:
                 client.edit("things", 99, ["n"], self.fail)
             error = caught.exception
             self.assertEqual((error.code, error.operation), ("record_not_found", "edit"))
@@ -224,12 +224,12 @@ class Server(unittest.TestCase):
         id = self.add(n=1, j={"a": 1})
         with self.client(kind) as client:
             for name in ("j", "scan"):
-                with self.assertRaises(lobsterdb.ConfigError):
+                with self.assertRaises(honkdb.ConfigError):
                     client.edit("things", id, ["n", name], self.fail)
             twice = [{"name": "twice", "expression": "n * 2"}]
             client.write([{"op": "set_computed", "collection": "things", "computed": twice}])
             runs = []
-            with self.assertRaises(lobsterdb.RequestError) as caught:
+            with self.assertRaises(honkdb.RequestError) as caught:
                 client.edit("things", id, ["twice"], lambda _: runs.append(1) or {"twice": 1})
             self.assertEqual((caught.exception.code, len(runs)), ("invalid_value", 1))
         self.assertEqual(self.value(id, "n"), 1)
@@ -253,7 +253,7 @@ class Server(unittest.TestCase):
                 try:
                     client.edit("things", id, ["n"], lambda one: {"n": one["n"] + 1})
                     counts["certain"] += 1
-                except lobsterdb.UnknownOutcomeError:
+                except honkdb.UnknownOutcomeError:
                     counts["unknown"] += 1
         self.assertGreater(min(counts.values()), 0, counts)
         value = self.value(id, "n")

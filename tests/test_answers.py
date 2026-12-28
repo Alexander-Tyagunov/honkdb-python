@@ -11,7 +11,7 @@ import time
 import unittest
 from pathlib import Path
 
-import lobsterdb
+import honkdb
 from support import MARKER, OK, WRITE, Attack, answer, both, result
 
 
@@ -22,9 +22,9 @@ class Answers(Attack):
         for status in (301, 302, 303, 307, 308):
             server = self.false(answer({}, status, f"Location: {other.url}/v1/query"))
             with kind(server.url, MARKER) as client:
-                error = self.fails(lobsterdb.ProtocolError, lambda c=client: c.query("things"))
+                error = self.fails(honkdb.ProtocolError, lambda c=client: c.query("things"))
                 self.assertEqual(error.code, "redirect_refused")
-                self.fails(lobsterdb.UnknownOutcomeError, lambda c=client: c.write(WRITE))
+                self.fails(honkdb.UnknownOutcomeError, lambda c=client: c.write(WRITE))
         self.assertEqual(other.connections, 0)
 
     @both
@@ -64,8 +64,8 @@ class Answers(Attack):
             with self.subTest(name):
                 server = self.false(data)
                 with kind(server.url, MARKER, timeout=5) as client:
-                    self.fails(lobsterdb.ProtocolError, lambda c=client: c.query("things"))
-                    self.fails(lobsterdb.UnknownOutcomeError, lambda c=client: c.write(WRITE))
+                    self.fails(honkdb.ProtocolError, lambda c=client: c.query("things"))
+                    self.fails(honkdb.UnknownOutcomeError, lambda c=client: c.write(WRITE))
                 self.assertEqual(len(server.requests), 2)
         good = {
             "chunks": raw("Transfer-Encoding: chunked", body=chunked),
@@ -89,13 +89,13 @@ class Answers(Attack):
             server = self.false(data, extra=extra)
             with kind(server.url, MARKER, timeout=30) as client:
                 start = time.monotonic()
-                self.fails(lobsterdb.ProtocolError, lambda c=client: c.query("things"))
-                self.fails(lobsterdb.UnknownOutcomeError, lambda c=client: c.write(WRITE))
+                self.fails(honkdb.ProtocolError, lambda c=client: c.query("things"))
+                self.fails(honkdb.UnknownOutcomeError, lambda c=client: c.write(WRITE))
                 self.assertLess(time.monotonic() - start, 2)
             self.assertEqual((len(server.requests), server.connections), (2, 2))
         # Only one early answer, and then nothing: the time limit ends it.
         with kind(self.false(one).url, MARKER, timeout=0.3) as client:
-            self.fails(lobsterdb.RequestTimeout, lambda: client.query("things"))
+            self.fails(honkdb.RequestTimeout, lambda: client.query("things"))
 
     @both
     def test_a_second_answer_is_not_for_the_next_request(self, kind) -> None:
@@ -137,11 +137,11 @@ class Answers(Attack):
             "an empty Connection": answer(body, 200, "Connection:"),
             "another Keep-Alive": answer(body, 200, "Keep-Alive: x"),
             "chunks": b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
-            b"Lobster-Api-Version: 1\r\n" + chunked,
-            "no version": answer(body, is_lobster=False),
+            b"Honk-Api-Version: 1\r\n" + chunked,
+            "no version": answer(body, is_honk=False),
             "another version": OK.replace(b"Version: 1", b"Version: 2"),
-            "an error of a proxy": answer(b"no", 502, kind="text/html", is_lobster=False),
-            "an error without its version": answer(refused, 400, is_lobster=False),
+            "an error of a proxy": answer(b"no", 502, kind="text/html", is_honk=False),
+            "an error without its version": answer(refused, 400, is_honk=False),
             "an error without a code": answer({}, 400),
             "a wrong type": answer(body, kind="text/html"),
             "wrong JSON": answer(b"{"),
@@ -152,7 +152,7 @@ class Answers(Attack):
                 server = self.false(sent)
                 with self.subTest(name), kind(server.url, MARKER, retries=0) as client:
                     for _ in range(3):
-                        with contextlib.suppress(lobsterdb.LobsterError):
+                        with contextlib.suppress(honkdb.HonkError):
                             client.query("things")
                     got = len(server.requests), server.connections
                     self.assertEqual(got, (3, connections))
@@ -169,7 +169,7 @@ class Answers(Attack):
     def test_sdk_12_size_and_time_have_limits(self, kind) -> None:
         huge = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n"
         with kind(self.false(huge % (1 << 40)).url, MARKER) as client:
-            self.fails(lobsterdb.ProtocolError, lambda: client.query("things"))
+            self.fails(honkdb.ProtocolError, lambda: client.query("things"))
 
         def endless(connection: socket.socket) -> None:
             while True:
@@ -177,7 +177,7 @@ class Answers(Attack):
 
         head = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
         with kind(self.false(head, extra=endless).url, MARKER) as client:
-            self.fails(lobsterdb.ProtocolError, lambda: client.query("things"))
+            self.fails(honkdb.ProtocolError, lambda: client.query("things"))
 
         def slow(connection: socket.socket) -> None:
             while True:
@@ -188,8 +188,8 @@ class Answers(Attack):
             server = self.false(data, extra=slow)
             with kind(server.url, MARKER, timeout=0.5) as client:
                 start = time.monotonic()
-                self.fails(lobsterdb.RequestTimeout, lambda c=client: c.query("things"))
-                self.fails(lobsterdb.UnknownOutcomeError, lambda c=client: c.write(WRITE))
+                self.fails(honkdb.RequestTimeout, lambda c=client: c.query("things"))
+                self.fails(honkdb.UnknownOutcomeError, lambda c=client: c.write(WRITE))
                 self.assertLess(time.monotonic() - start, 2)
                 self.assertEqual(len(server.requests), 2)
 
@@ -214,7 +214,7 @@ class Answers(Attack):
         ]
         for body in bodies:
             with self.subTest(body[:40]), kind(self.false(answer(body)).url, MARKER) as client:
-                self.fails(lobsterdb.ProtocolError, lambda c=client: c.query("things"))
+                self.fails(honkdb.ProtocolError, lambda c=client: c.query("things"))
         names = ["__class__", "__reduce__"]
         special = result([["a", "b"]], "string", "string", columns=names)
         with kind(self.false(answer(special)).url, MARKER) as client:
@@ -223,10 +223,10 @@ class Answers(Attack):
 
     def test_two_columns_with_one_name_lose_no_value(self) -> None:
         body = result([[1, 2]], "int", "int", columns=["a", "a"])
-        with lobsterdb.Client(self.false(answer(body)).url, MARKER) as client:
+        with honkdb.Client(self.false(answer(body)).url, MARKER) as client:
             got = client.query("things")
             self.assertEqual(got.rows, [[1, 2]])
-            self.fails(lobsterdb.ProtocolError, got.records)
+            self.fails(honkdb.ProtocolError, got.records)
 
     @both
     def test_sdk_07_data_is_in_no_text_of_a_result(self, kind) -> None:
@@ -235,7 +235,7 @@ class Answers(Attack):
             server = self.false(answer(body, status))
             with kind(server.url, MARKER, retries=0) as client:
                 for action in (lambda c=client: c.query("x"), lambda c=client: c.write(WRITE)):
-                    error = self.fails(lobsterdb.LobsterError, action)
+                    error = self.fails(honkdb.HonkError, action)
                     self.assertEqual(error.server_message().message, "PRIVATE")
                     again = pickle.loads(pickle.dumps(error))
                     self.assertEqual((type(again), str(again)), (type(error), str(error)))
@@ -260,14 +260,14 @@ class Answers(Attack):
             self.assertNotIn("evil", {p.name for p in set(Path(folder).parent.iterdir()) - before})
             link = Path(folder) / "link"
             link.symlink_to(Path(folder) / "target")
-            self.fails(lobsterdb.ConfigError, lambda: client.download_file("a", 1, "f", to=link))
+            self.fails(honkdb.ConfigError, lambda: client.download_file("a", 1, "f", to=link))
             cut = self.false(
                 b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nabc", extra=lambda s: s.close()
             )
             with kind(cut.url, MARKER) as other:
                 to = Path(folder) / "cut"
                 self.fails(
-                    lobsterdb.LobsterError, lambda: other.download_file("a", 1, "f", to=to)
+                    honkdb.HonkError, lambda: other.download_file("a", 1, "f", to=to)
                 )
                 self.assertFalse(to.exists())
 

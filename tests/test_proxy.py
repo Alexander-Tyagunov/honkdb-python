@@ -36,18 +36,18 @@ if job["system"]:
 """
 
 CLIENT = START + """
-import lobsterdb
+import honkdb
 real = socket.getaddrinfo
 # A server with a name that is not of this computer, but without a real connection to it.
 socket.getaddrinfo = lambda host, *a, **k: real(
     "127.0.0.1" if host in ("example.com", b"example.com") else host, *a, **k)
 
 async def run(url, token, options):
-    async with lobsterdb.AsyncClient(url, token, retries=0, **options) as client:
+    async with honkdb.AsyncClient(url, token, retries=0, **options) as client:
         return await client.describe()
 
 for url, token, options in job["calls"]:
-    with lobsterdb.Client(url, token, retries=0, **options) as client:
+    with honkdb.Client(url, token, retries=0, **options) as client:
         assert "no collections" in client.describe()
     assert "no collections" in asyncio.run(run(url, token, options))
 print("done", len(job["calls"]))

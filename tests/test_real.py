@@ -9,7 +9,7 @@ import time
 import unittest
 from decimal import Decimal
 
-import lobsterdb
+import honkdb
 from support import RealServer, both, idle_of
 
 COLLECTION = {
@@ -45,7 +45,7 @@ class Real(unittest.TestCase):
     def setUp(self) -> None:
         self.server = RealServer()
         self.addCleanup(self.server.close)
-        with lobsterdb.Client(self.server.url, self.server.token) as client:
+        with honkdb.Client(self.server.url, self.server.token) as client:
             client.write([COLLECTION])
 
     @both
@@ -110,11 +110,11 @@ class Real(unittest.TestCase):
             self.assertEqual((to.read_bytes(), got.content), (content, None))
             self.assertEqual(to.stat().st_mode & 0o777, 0o600)
             to.write_bytes(b"mine")
-            with self.assertRaises(lobsterdb.ConfigError) as caught:
+            with self.assertRaises(honkdb.ConfigError) as caught:
                 client.download_file("things", id, "scan", to=to)
             self.assertEqual((caught.exception.code, to.read_bytes()), ("file_exists", b"mine"))
             missing = self.server.folder / "missing"
-            with self.assertRaises(lobsterdb.RequestError):
+            with self.assertRaises(honkdb.RequestError):
                 client.download_file("things", 99999, "scan", to=missing)
             self.assertFalse(missing.exists())
 
@@ -140,7 +140,7 @@ class Real(unittest.TestCase):
     def test_errors_have_no_data_in_their_text(self, kind) -> None:
         reader = self.server.add_token(f"reader-{kind.__name__}", "read")
         with kind(self.server.url, self.server.token) as client:
-            with self.assertRaises(lobsterdb.RequestError) as caught:
+            with self.assertRaises(honkdb.RequestError) as caught:
                 client.write([insert(n="PRIVATE")])
             error = caught.exception
             self.assertEqual((error.status, error.operation), (400, "write"))
@@ -148,16 +148,16 @@ class Real(unittest.TestCase):
             # The client never asks the server to put values into its text.
             self.assertNotIn("PRIVATE", str(dataclasses.astuple(error.server_message())))
             query = 'things | where s = "é😀" and nope = 1'
-            with self.assertRaises(lobsterdb.RequestError) as caught:
+            with self.assertRaises(honkdb.RequestError) as caught:
                 client.query(query)
             start, end = caught.exception.server_message().place_in(query)
             self.assertEqual(query[start:end], "nope")
         with kind(self.server.url, reader) as client:
-            with self.assertRaises(lobsterdb.AuthError) as caught:
+            with self.assertRaises(honkdb.AuthError) as caught:
                 client.write([insert(n=1)])
             self.assertEqual(caught.exception.status, 403)
-        with kind(self.server.url, "lob_not-a-token") as client:
-            with self.assertRaises(lobsterdb.AuthError) as caught:
+        with kind(self.server.url, "hnk_not-a-token") as client:
+            with self.assertRaises(honkdb.AuthError) as caught:
                 client.query("things")
             self.assertEqual(caught.exception.code, "unauthorized")
             self.assertTrue(client.health() and client.ready())
@@ -179,7 +179,7 @@ class Real(unittest.TestCase):
             calls = {
                 "query": lambda: client.query("things | select s"),
                 "wrong query": lambda: self.assertRaises(
-                    lobsterdb.RequestError, client.query, "things |"
+                    honkdb.RequestError, client.query, "things |"
                 ),
                 "dry run": lambda: client.dry_run([insert(s="b")]),
                 "history": lambda: client.history(),
@@ -207,13 +207,13 @@ class Real(unittest.TestCase):
     @both
     def test_a_backup_without_a_folder(self, kind) -> None:
         with kind(self.server.url, self.server.token) as client:
-            with self.assertRaises(lobsterdb.RequestError) as caught:
+            with self.assertRaises(honkdb.RequestError) as caught:
                 client.backup()
             self.assertEqual(caught.exception.status, 409)
 
     def test_threads_share_a_client_and_get_their_own_answers(self) -> None:
         wrong = []
-        with lobsterdb.Client(self.server.url, self.server.token, max_connections=4) as client:
+        with honkdb.Client(self.server.url, self.server.token, max_connections=4) as client:
 
             def work(number: int) -> None:
                 for step in range(20):

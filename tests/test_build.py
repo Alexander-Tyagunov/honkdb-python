@@ -11,7 +11,7 @@ from test_package import SOURCE
 class Build(unittest.TestCase):
     def setUp(self) -> None:
         self.files = {
-            name: (SOURCE / name).read_bytes() if name.startswith("lobsterdb/") else b"text"
+            name: (SOURCE / name).read_bytes() if name.startswith("honkdb/") else b"text"
             for name in build.WHEEL
         }
 
@@ -21,10 +21,10 @@ class Build(unittest.TestCase):
     def test_bld_06_a_wrong_package_is_refused(self) -> None:
         about = f"{build.ABOUT}/METADATA"
         wrong = {
-            "one more file": self.files | {"lobsterdb/shop.lobster": b""},
+            "one more file": self.files | {"honkdb/shop.honk": b""},
             "a file is missing": {k: v for k, v in self.files.items() if k != about},
-            "another content": self.files | {"lobsterdb/_sync.py": b"pass"},
-            "a token": self.files | {about: b"lob_" + b"0" * 64},
+            "another content": self.files | {"honkdb/_sync.py": b"pass"},
+            "a token": self.files | {about: b"hnk_" + b"0" * 64},
             "a home folder": self.files | {about: b"/Users/a"},
         }
         for name, files in wrong.items():

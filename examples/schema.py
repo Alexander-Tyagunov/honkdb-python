@@ -1,11 +1,11 @@
 import os
 
-import lobsterdb
+import honkdb
 
-with lobsterdb.Client("http://127.0.0.1:7600", os.environ["LOBSTER_TOKEN"]) as db:
+with honkdb.Client("http://127.0.0.1:7600", os.environ["HONK_TOKEN"]) as db:
     try:
         schema = db.schema()
-    except lobsterdb.LobsterError as error:
+    except honkdb.HonkError as error:
         raise SystemExit(f"No answer: {error}") from None
 for collection in schema.collections:
     if collection.name == "customers":

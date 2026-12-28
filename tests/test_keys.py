@@ -18,8 +18,8 @@ import unittest
 from collections.abc import Callable
 from unittest import mock
 
-import lobsterdb
-from lobsterdb import _call, _clock
+import honkdb
+from honkdb import _call, _clock
 from support import MARKER, WRITE, Attack, FalseServer, answer, both, result, silence
 
 KEY = re.compile(rb"\r\nIdempotency-Key: ([^\r\n]*)\r\n")
@@ -27,7 +27,7 @@ SAVED = answer({"committed": True, "inserted_ids": ["7"], "change": 2})
 REPEATED = answer(
     {"committed": True, "inserted_ids": ["0", "8"], "change": 2, "defaults_complete": False},
     200,
-    "Lobster-Replayed: yes",
+    "Honk-Replayed: yes",
 )
 RECORD = answer(result([["1", "1"]], "int", "int", columns=["id", "n"]))
 # A false value is there, so the server does not add the right one.
@@ -42,7 +42,7 @@ def refusal(status: int, code: str) -> bytes:
 
 def info(seconds: int | None = 3600, **more: object) -> bytes:
     keys = None if seconds is None else {"seconds": seconds}
-    return answer({"name": "lobsterdb", "idempotency": keys, **more})
+    return answer({"name": "honkdb", "idempotency": keys, **more})
 
 
 def is_info(request: bytes) -> bool:
@@ -97,8 +97,8 @@ class Base(Attack):
         self.addCleanup(patch.stop)
         return clock
 
-    def unknown(self, action: Callable[[], object]) -> lobsterdb.LobsterError:
-        error = self.fails(lobsterdb.UnknownOutcomeError, action)
+    def unknown(self, action: Callable[[], object]) -> honkdb.HonkError:
+        error = self.fails(honkdb.UnknownOutcomeError, action)
         self.assertIsNone(error.status)
         return error
 
@@ -129,7 +129,7 @@ class Keys(Base):
         [first, second] = keys_of(server)
         self.assertEqual(first, second)
         self.assertRegex(first, rb"\A[A-Za-z0-9_-]{22}\Z")
-        checks = re.findall(rb"Lobster-Request-Check: (\S+)", b"".join(server.requests))
+        checks = re.findall(rb"Honk-Request-Check: (\S+)", b"".join(server.requests))
         self.assertEqual(len(set(checks)), 4)
         # The repeat has a connection of its own, and not the one of the question.
         self.assertEqual(server.connections, 3)
@@ -167,20 +167,20 @@ class Keys(Base):
 
     @staticmethod
     def right(request: bytes, data: bytes) -> bytes:
-        [value] = re.findall(rb"Lobster-Request-Check: (\S+)", request)
+        [value] = re.findall(rb"Honk-Request-Check: (\S+)", request)
         head, line, rest = data.partition(b"\r\n")
-        return head + line + b"Lobster-Request-Check: " + value + line + rest
+        return head + line + b"Honk-Request-Check: " + value + line + rest
 
     @both
     def test_an_answer_with_the_value_ends_it(self, kind) -> None:
         cases = [
-            (refusal(409, "key_reused"), lobsterdb.RequestError, "key_reused"),
-            (refusal(503, "busy"), lobsterdb.BusyError, "busy"),
-            (refusal(507, "disk_full"), lobsterdb.ServerError, "disk_full"),
-            (refusal(401, "unauthorized"), lobsterdb.AuthError, "unauthorized"),
-            (refusal(500, "internal"), lobsterdb.UnknownOutcomeError, "unknown_outcome"),
-            (answer(b"{", 200), lobsterdb.UnknownOutcomeError, "unknown_outcome"),
-            (answer({}, 502, is_lobster=False), lobsterdb.UnknownOutcomeError, "unknown_outcome"),
+            (refusal(409, "key_reused"), honkdb.RequestError, "key_reused"),
+            (refusal(503, "busy"), honkdb.BusyError, "busy"),
+            (refusal(507, "disk_full"), honkdb.ServerError, "disk_full"),
+            (refusal(401, "unauthorized"), honkdb.AuthError, "unauthorized"),
+            (refusal(500, "internal"), honkdb.UnknownOutcomeError, "unknown_outcome"),
+            (answer(b"{", 200), honkdb.UnknownOutcomeError, "unknown_outcome"),
+            (answer({}, 502, is_honk=False), honkdb.UnknownOutcomeError, "unknown_outcome"),
         ]
         for data, error_kind, code in cases:
             server = self.serve(data)
@@ -223,7 +223,7 @@ class Keys(Base):
 
     @both
     def test_a_server_without_keys(self, kind) -> None:
-        nothing = answer({"name": "lobsterdb"})
+        nothing = answer({"name": "honkdb"})
         empty = answer({"idempotency": {}})
         for data in (
             info(None),
@@ -252,11 +252,11 @@ class Keys(Base):
     @both
     def test_an_error_of_the_question_sends_no_write(self, kind) -> None:
         for data, error_kind in (
-            (refusal(401, "unauthorized"), lobsterdb.AuthError),
-            (refusal(500, "internal"), lobsterdb.ServerError),
-            (info(0), lobsterdb.ProtocolError),
-            (answer({"idempotency": {"seconds": "3600"}}), lobsterdb.ProtocolError),
-            (answer({"idempotency": True}), lobsterdb.ProtocolError),
+            (refusal(401, "unauthorized"), honkdb.AuthError),
+            (refusal(500, "internal"), honkdb.ServerError),
+            (info(0), honkdb.ProtocolError),
+            (answer({"idempotency": {"seconds": "3600"}}), honkdb.ProtocolError),
+            (answer({"idempotency": True}), honkdb.ProtocolError),
         ):
             server = self.serve(SAVED, info=[data, INFO])
             with kind(server.url, MARKER, write_keys=True) as client:
@@ -287,7 +287,7 @@ class Keys(Base):
                 lambda: client.upload_file("a", 1, "f", name="a", content=b"a"),
                 client.backup,
             ):
-                self.fails(lobsterdb.RequestError, call)
+                self.fails(honkdb.RequestError, call)
         self.assertEqual(len(server.requests), 3)
         self.assertNotIn(b"Idempotency-Key", b"".join(server.requests))
 
@@ -320,7 +320,7 @@ class Keys(Base):
             with kind(server.url, MARKER, write_keys=True) as client:
                 client.write(WRITE)
                 with mock.patch.object(secrets, name, side_effect=NotImplementedError):
-                    error = self.fails(lobsterdb.ConfigError, lambda c=client: c.write(WRITE))
+                    error = self.fails(honkdb.ConfigError, lambda c=client: c.write(WRITE))
                 self.assertEqual(error.code, "no_random_values")
             self.assertEqual(kinds_of(server), "iW")
 
@@ -339,7 +339,7 @@ class Keys(Base):
 
     def test_a_cancellation_gets_no_repeat(self) -> None:
         async def cancel(server: FalseServer, kinds: str) -> asyncio.CancelledError:
-            async with lobsterdb.AsyncClient(server.url, MARKER, write_keys=True) as client:
+            async with honkdb.AsyncClient(server.url, MARKER, write_keys=True) as client:
                 task = asyncio.create_task(client.write(WRITE))
                 while kinds_of(server) != kinds:
                     await asyncio.sleep(0.001)
@@ -369,8 +369,8 @@ class Keys(Base):
     def test_an_interrupt_gets_no_repeat(self) -> None:
         server = self.serve(lambda: None, SAVED)
         with (
-            lobsterdb.Client(server.url, MARKER, write_keys=True) as client,
-            mock.patch("lobsterdb._sync.time.sleep", side_effect=KeyboardInterrupt),
+            honkdb.Client(server.url, MARKER, write_keys=True) as client,
+            mock.patch("honkdb._sync.time.sleep", side_effect=KeyboardInterrupt),
             self.assertRaises(KeyboardInterrupt) as caught,
         ):
             client.write(WRITE)
@@ -415,7 +415,7 @@ class Keys(Base):
                 server = self.serve(*writes, info=infos)
                 with (
                     self.subTest(kind=kind, kinds=kinds),
-                    lobsterdb.Client(server.url, MARKER, write_keys=write_keys) as client,
+                    honkdb.Client(server.url, MARKER, write_keys=write_keys) as client,
                 ):
                     self.check_stop(error, lambda c=client: c.write(WRITE), notes)
                     self.assertEqual(kinds_of(server), kinds)
@@ -425,11 +425,11 @@ class Keys(Base):
         def stop(*_: object, **__: object) -> None:
             signal.raise_signal(signal.SIGUSR1)
 
-        is_sync = kind is lobsterdb.Client
+        is_sync = kind is honkdb.Client
         connect = "_sync.socket.socket.connect" if is_sync else "_async.AsyncClient._connect"
         for place, kinds, notes in (
-            (f"lobsterdb.{connect}", "", []),
-            ("lobsterdb._http.Answer.feed", "W", ["write: unknown_outcome"]),
+            (f"honkdb.{connect}", "", []),
+            ("honkdb._http.Answer.feed", "W", ["write: unknown_outcome"]),
         ):
             for error in (LookupError("stop"), TimeoutError("stop"), ConnectionResetError("stop")):
                 self.raise_on_signal(error)
@@ -450,9 +450,9 @@ class Keys(Base):
         server = self.serve(SAVED)
         place = (socket.AF_INET, socket.SOCK_STREAM, 0, "", ("127.0.0.1", 1))
         with (
-            lobsterdb.Client(server.url, MARKER) as client,
-            mock.patch("lobsterdb._sync._find", lambda *_: [place, place]),
-            mock.patch("lobsterdb._sync.socket.socket.connect", connect),
+            honkdb.Client(server.url, MARKER) as client,
+            mock.patch("honkdb._sync._find", lambda *_: [place, place]),
+            mock.patch("honkdb._sync.socket.socket.connect", connect),
         ):
             self.check_stop(error, lambda: client.write(WRITE), [])
         self.assertEqual(len(connects), 1)
@@ -467,7 +467,7 @@ class Keys(Base):
             return RECORD
 
         server = self.false(slow)
-        with lobsterdb.Client(server.url, MARKER) as client:
+        with honkdb.Client(server.url, MARKER) as client:
             self.check_stop(error, lambda: client.query("b"), [])
         self.assertEqual(len(server.requests), 1)
 
@@ -492,9 +492,9 @@ class Keys(Base):
             self.assertFalse(_call.is_of_program(error))
 
     def test_an_interrupt_without_keys_has_the_note(self) -> None:
-        stop = mock.patch("lobsterdb._sync._Connection.exchange", side_effect=KeyboardInterrupt)
+        stop = mock.patch("honkdb._sync._Connection.exchange", side_effect=KeyboardInterrupt)
         server = self.serve(SAVED)
-        with lobsterdb.Client(server.url, MARKER) as client, stop:
+        with honkdb.Client(server.url, MARKER) as client, stop:
             for call, notes in (
                 (lambda: client.write(WRITE), ["write: unknown_outcome"]),
                 (lambda: client.query("b"), []),
@@ -557,7 +557,7 @@ class Clocks(Base):
                 server = self.serve(SAVED, info=[self.moved(clock, answer_of, **by)])
                 with kind(server.url, MARKER, write_keys=True, timeout=60) as client:
                     error = self.fails(
-                        lobsterdb.RequestTimeout, lambda c=client: c.write(WRITE)
+                        honkdb.RequestTimeout, lambda c=client: c.write(WRITE)
                     )
                 self.assertIn("nothing was sent", str(error))
                 self.assertEqual(kinds_of(server), "i")
@@ -572,7 +572,7 @@ class Clocks(Base):
         server = self.serve(SAVED)
         with kind(server.url, MARKER, write_keys=True, timeout=60) as client:
             error = self.fails(
-                lobsterdb.RequestTimeout,
+                honkdb.RequestTimeout,
                 lambda: client.edit(
                     "b", 1, ["n"], lambda _: setattr(clock, "wall", 61.0) or {"n": 2}
                 ),
@@ -641,8 +641,8 @@ class WithoutKeys(Base):
                     self.subTest(name=name, by=by),
                     kind(server.url, MARKER, timeout=60, file_timeout=60) as client,
                 ):
-                    error = self.fails(lobsterdb.RequestTimeout, lambda f=call, c=client: f(c))
-                    self.assertIs(type(error), lobsterdb.RequestTimeout)
+                    error = self.fails(honkdb.RequestTimeout, lambda f=call, c=client: f(c))
+                    self.assertIs(type(error), honkdb.RequestTimeout)
                     self.assertEqual(error.operation, name)
                     self.assertIn("nothing was", str(error))
                 self.assertEqual((server.requests, server.received), ([], b""))
@@ -664,7 +664,7 @@ class WithoutKeys(Base):
 
         server = self.false(close)
         with kind(server.url, MARKER, timeout=60) as client:
-            error = self.fails(lobsterdb.RequestTimeout, lambda: client.query("b"))
+            error = self.fails(honkdb.RequestTimeout, lambda: client.query("b"))
         # It went out one time, so the error does not say that nothing was sent.
         self.assertNotIn("nothing", str(error))
         self.assertEqual(len(server.requests), 1)
@@ -679,7 +679,7 @@ class WithoutKeys(Base):
             return {"n": 2}
 
         with kind(server.url, MARKER, timeout=60) as client:
-            error = self.fails(lobsterdb.RequestTimeout, lambda: client.edit("b", 1, ["n"], change))
+            error = self.fails(honkdb.RequestTimeout, lambda: client.edit("b", 1, ["n"], change))
         self.assertIn("nothing was saved", str(error))
         self.assertEqual(kinds_of(server), "r")
 

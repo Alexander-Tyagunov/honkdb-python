@@ -77,7 +77,7 @@ _FIELD = (
     *("name", "type", "choices", "indexed", "required", "unique"),
     *("default", "default_expression", "auto"),
 )
-# The most that LobsterDB sends: a JSON value can have 127 levels, and 4 more are around it.
+# The most that HonkDB sends: a JSON value can have 127 levels, and 4 more are around it.
 MAX_DEPTH = 131
 # The check of an answer has steps of this size. Between them, the call looks at its time limit.
 _STEP = 1 << 16
@@ -86,9 +86,9 @@ _UNUSED = bytes(byte for byte in range(256) if byte not in b'",[]{}')
 _LEVELS = bytes.maketrans(b"[{]}", b"\x01\x01\xff\xff")
 # Almost all answers have fewer levels.
 _USUAL_DEPTH = 8
-# The server cuts long values in its errors, so an error of LobsterDB is much shorter.
+# The server cuts long values in its errors, so an error of HonkDB is much shorter.
 _MAX_ERROR = 256 << 10
-# LobsterDB has no longer number, and Python needs very much time to read one.
+# HonkDB has no longer number, and Python needs very much time to read one.
 _MAX_DIGITS = 1000
 
 
@@ -363,7 +363,7 @@ def _to_id(value: Any) -> int:
 
 
 def _to_decimal(value: Any) -> Decimal:
-    # LobsterDB sends a text. A JSON number could have an exponent such as 1e999999999, which needs
+    # HonkDB sends a text. A JSON number could have an exponent such as 1e999999999, which needs
     # far more memory than its text when somebody writes it out.
     if type(value) is not str or _DECIMAL.fullmatch(value) is None:
         raise ValueError
@@ -601,7 +601,7 @@ def write(answer: Answer, sent: tuple[str, ...] = ()) -> WriteResult:
     body = _object(answer, _is_json_in_record)
     if body.get("committed") is not True:
         raise _wrong(detail="the answer does not say that the data is saved")
-    is_replayed = answer.headers.get(b"lobster-replayed") == b"yes"
+    is_replayed = answer.headers.get(b"honk-replayed") == b"yes"
     types, defaults = _types(body), _list_of(body, "defaults", dict, [])
     _typed(answer, defaults, types)
     # A repeated answer does not have them, also when the write added some.
@@ -684,7 +684,7 @@ def loaded(answer: Answer, sent: tuple[str, ...], labels: frozenset[str]) -> Loa
     body = _object(answer)
     if body.get("committed") is not True or "dry_run" in body:
         raise _wrong(detail="the answer does not say that the data is saved")
-    is_replayed = answer.headers.get(b"lobster-replayed") == b"yes"
+    is_replayed = answer.headers.get(b"honk-replayed") == b"yes"
     return LoadResult(
         change=_get(body, "change", int) if "change" in body else None,
         **_load_counts(body, sent),
@@ -930,7 +930,7 @@ def download(answer: Answer) -> Download:
             raw = re.sub(rb"%(..)", lambda code: bytes([int(code[1], 16)]), coded)
             name = raw.decode("utf-8", "replace")
     if name is None:
-        raise _wrong(detail="the answer is not a file of LobsterDB")
+        raise _wrong(detail="the answer is not a file of HonkDB")
     return Download(
         name=name, size=answer.size, content=answer.body, sha256=_checked_hash(answer)
     )
@@ -938,7 +938,7 @@ def download(answer: Answer) -> Download:
 
 def _checked_hash(answer: Answer) -> str | None:
     """Compares the hash of the server with the received bytes. An older server sends none."""
-    header = answer.headers.get(b"lobster-file-sha256")
+    header = answer.headers.get(b"honk-file-sha256")
     if header is None:
         return None
     wanted = header.decode("latin-1")
@@ -1044,5 +1044,5 @@ def error_of(body: dict[str, Any]) -> tuple[str | None, ServerMessage]:
 
 
 def request_id(answer: Answer) -> str | None:
-    value = answer.headers.get(b"lobster-request-id", b"")
+    value = answer.headers.get(b"honk-request-id", b"")
     return value.decode("ascii") if re.fullmatch(rb"[0-9a-f]{32}", value) else None

@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
+import http.client
 import json
 import re
+import secrets
 import socket
 import tempfile
 import threading
@@ -17,17 +20,71 @@ from typing import Any
 
 import programs
 
-import lobsterdb
-from lobsterdb._http import Answer
-from lobsterdb._model import Hidden
-from lobsterdb._requests import Request
+import honkdb
+from honkdb._http import Answer
+from honkdb._model import Hidden
+from honkdb._requests import Request
 
 # It looks like a token, so that a test finds it in a text. No server knows it.
-MARKER = "lob_" + "marker" * 8
+MARKER = "hnk_" + "marker" * 8
+
+
+class Person:
+    """A person who joins with a one-time password. The client can do neither this nor sign."""
+
+    def __init__(self, server: RealServer, password: str) -> None:
+        self._server = server
+        self.token = f"hnk_{secrets.token_hex(32)}"
+        self._key = server.folder / f"{self.token[4:12]}.pem"
+        public = self._key.with_suffix(".der")
+        programs.run("openssl", "genpkey", "-algorithm", "ed25519", "-out", self._key)
+        programs.run(
+            *("openssl", "pkey", "-in", self._key, "-pubout", "-outform", "DER", "-out", public)
+        )
+        body = {
+            "password": password,
+            "computer": "test",
+            "key_sha256": sha256(self.token.encode()),
+            # The key is the last part of its usual form.
+            "confirm_key": public.read_bytes()[-32:].hex(),
+        }
+        status, answer = self._post("/v1/join", json.dumps(body).encode(), {})
+        assert status == 200, answer
+
+    def send(self, path: str, body: Any) -> tuple[int, dict[str, Any]]:
+        """Sends a request with the signature that docs/api/README.md of HonkDB describes."""
+        data = json.dumps(body).encode()
+        headers = {"Authorization": f"Bearer {self.token}"}
+        _, given = self._post("/v1/sign", b"", headers)
+        lines = ["honk-signature-1", given["instance"], given["value"], f"POST {path}"]
+        text, signed = self._key.with_suffix(".txt"), self._key.with_suffix(".sig")
+        text.write_bytes("".join(f"{line}\n" for line in [*lines, sha256(data)]).encode())
+        programs.run(
+            *("openssl", "pkeyutl", "-sign", "-rawin", "-inkey", self._key),
+            *("-in", text, "-out", signed),
+        )
+        headers["Honk-Signature"] = f"{given['value']}.{signed.read_bytes().hex()}"
+        return self._post(path, data, headers)
+
+    def _post(self, path: str, data: bytes, headers: dict[str, str]) -> tuple[int, dict[str, Any]]:
+        if data:
+            headers = headers | {"Content-Type": "application/json"}
+        connection = http.client.HTTPConnection("127.0.0.1", self._server.port, timeout=60)
+        with contextlib.closing(connection):
+            connection.request("POST", path, data, headers)
+            answer = connection.getresponse()
+            return answer.status, json.loads(answer.read())
+
+
+def sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
 
 
 class RealServer:
-    """``lobster serve`` with an empty database, or with the shop when ``content`` is "demo"."""
+    """``honk serve`` with an empty database, or with the shop when ``content`` is "demo".
+
+    The owner of the file makes the ``changes`` before the start.
+    """
 
     def __init__(
         self,
@@ -35,11 +92,17 @@ class RealServer:
         tls: Path | None = None,
         listen: str = "127.0.0.1:0",
         content: str = "new",
+        changes: list[dict[str, Any]] | None = None,
     ) -> None:
-        self._folder = tempfile.TemporaryDirectory(prefix="lobster-sdk-")
+        self._folder = tempfile.TemporaryDirectory(prefix="honk-sdk-")
         self.folder = Path(self._folder.name)
-        self.db = self.folder / "shop.lobster"
+        self.db = self.folder / "shop.honk"
         self.command(content, self.db)
+        if changes:
+            file = self.folder / "changes.json"
+            file.write_text(json.dumps({"changes": changes}), "utf-8")
+            self.command("schema", "apply", self.db, "--file", file)
+        self._owner: Person | None = None
         self.token = self.add_token("admin", "admin")
         if tls:
             arguments += ("--tls-cert", str(tls / "cert.pem"), "--tls-key", str(tls / "key.pem"))
@@ -49,7 +112,7 @@ class RealServer:
 
     def _start(self, listen: str) -> None:
         self._process = programs.start(
-            *("lobster", "serve", self.db, "--listen", listen, *self._arguments),
+            *("honk", "serve", self.db, "--listen", listen, *self._arguments),
             stderr=programs.PIPE,
         )
         assert self._process.stderr
@@ -69,10 +132,28 @@ class RealServer:
         self._start(f"127.0.0.1:{self.port}")
 
     def command(self, *arguments: object) -> str:
-        return programs.run("lobster", *arguments)
+        return programs.run("honk", *arguments)
 
     def add_token(self, name: str, role: str) -> str:
-        return self.command("token", "add", self.db, name, "--role", role, "--days", "1")
+        """Adds an app that can also use the notes of agents, as far as its role permits it."""
+        return self.add_user(name, role, {"read": "use", "write": "add"}.get(role, "none"))
+
+    def add_user(self, name: str, role: str, knowledge: str, *more: str) -> str:
+        """Returns the token of an app, or the one-time password of a person."""
+        options = ("--role", role, "--knowledge", knowledge, "--days", "1", *more)
+        return self.command("user", "add", self.db, name, *options)
+
+    def add_person(self, name: str, role: str, knowledge: str) -> Person:
+        return Person(self, self.add_user(name, role, knowledge, "--person"))
+
+    def remove_user(self, name: str) -> None:
+        self.command("user", "remove", self.db, name)
+
+    def write_signed(self, *changes: dict[str, Any]) -> None:
+        """Writes with the signature of a person, which a change of a role needs."""
+        self._owner = self._owner or self.add_person("owner", "admin", "none")
+        status, answer = self._owner.send("/v1/write", {"changes": changes})
+        assert status == 200, answer
 
     def close(self) -> None:
         self._process.terminate()
@@ -90,13 +171,13 @@ def with_check(data: bytes, value: bytes) -> bytes:
     start = re.search(rb"HTTP/1\.1 [2-9][0-9]{2}[^\r\n]*\r\n", data)
     if not start:
         return data
-    line = b"Lobster-Request-Check: " + value + b"\r\n"
+    line = b"Honk-Request-Check: " + value + b"\r\n"
     return data[: start.end()] + line + data[start.end() :]
 
 
 def check_of(request: bytes) -> bytes:
     """The random value of a request."""
-    [value] = re.findall(rb"\r\nLobster-Request-Check: ([0-9a-f]{32})\r\n", request)
+    [value] = re.findall(rb"\r\nHonk-Request-Check: ([0-9a-f]{32})\r\n", request)
     return value
 
 
@@ -185,6 +266,9 @@ class FalseServer:
             self._listener.shutdown(socket.SHUT_RDWR)
         self._listener.close()
         for connection in self._open:
+            # On Linux, a thread that waits for data keeps the connection open without this.
+            with contextlib.suppress(OSError):
+                connection.shutdown(socket.SHUT_RDWR)
             connection.close()
 
 
@@ -201,12 +285,12 @@ def answer(
     status: int = 200,
     *headers: str,
     kind: str = "application/json",
-    is_lobster: bool = True,
+    is_honk: bool = True,
 ) -> bytes:
     data = body if isinstance(body, bytes) else json.dumps(body).encode()
     lines = [f"HTTP/1.1 {status} X", f"Content-Type: {kind}", f"Content-Length: {len(data)}"]
-    if is_lobster:
-        lines += ["Lobster-Api-Version: 1", f"Lobster-Request-Id: {REQUEST_ID}"]
+    if is_honk:
+        lines += ["Honk-Api-Version: 1", f"Honk-Request-Id: {REQUEST_ID}"]
     return "\r\n".join([*lines, *headers, "", ""]).encode() + data
 
 
@@ -258,7 +342,7 @@ class Blocking:
     """Gives the async client the methods of the sync one, so that one test covers both."""
 
     def __init__(self, *arguments: Any, **options: Any) -> None:
-        self.inner = lobsterdb.AsyncClient(*arguments, **options)
+        self.inner = honkdb.AsyncClient(*arguments, **options)
         self._loop = asyncio.new_event_loop()
 
     def __getattr__(self, name: str) -> Any:
@@ -292,10 +376,10 @@ def idle_of(client: Any) -> list[Any]:
 
 def is_of_package(file: str) -> bool:
     """Is it a file of the package? The folder of the repository can have a similar name."""
-    return Path(file).parent.name == "lobsterdb"
+    return Path(file).parent.name == "honkdb"
 
 
-CLIENTS: dict[str, Any] = {"sync": lobsterdb.Client, "async": Blocking}
+CLIENTS: dict[str, Any] = {"sync": honkdb.Client, "async": Blocking}
 
 
 def both(test: Callable[..., None]) -> Callable[..., None]:
@@ -366,7 +450,7 @@ class Attack(unittest.TestCase):
         self.addCleanup(server.close)
         return server
 
-    def fails(self, kind, action) -> lobsterdb.LobsterError:
+    def fails(self, kind, action) -> honkdb.HonkError:
         # ``assertRaises`` removes the traceback, and the next check needs it.
         try:
             action()
@@ -393,7 +477,7 @@ class Attack(unittest.TestCase):
                 continue
             # Not an answer, a request or a socket. ``Hidden`` has only the text of the server.
             if isinstance(value, Hidden):
-                self.assertIsInstance(value.reveal(), lobsterdb.ServerMessage | None)
+                self.assertIsInstance(value.reveal(), honkdb.ServerMessage | None)
             else:
                 self.assertIsInstance(value, str | int | None)
         shown = [str(error), repr(error), repr(vars(error)), self.variables_of(error)]

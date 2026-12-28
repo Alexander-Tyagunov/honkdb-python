@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import unittest
 
-import lobsterdb
+import honkdb
 from support import MARKER, Attack, RealServer, both
 
 # Each control character and each white space of Unicode outside ASCII.
@@ -39,11 +39,11 @@ class Names(Attack):
             for collection, fields in calls:
                 with self.subTest(repr((collection, fields))):
                     self.fails(
-                        lobsterdb.ConfigError,
+                        honkdb.ConfigError,
                         lambda c=collection, f=fields: client.edit(c, 1, f, self.fail),
                     )
             twice = ["n", "s", "n"]
-            self.fails(lobsterdb.ConfigError, lambda: client.edit("b", 1, twice, self.fail))
+            self.fails(honkdb.ConfigError, lambda: client.edit("b", 1, twice, self.fail))
         self.assertEqual(server.connections, 0)
 
 
@@ -51,7 +51,7 @@ class RealNames(unittest.TestCase):
     def start(self) -> RealServer:
         server = RealServer()
         self.addCleanup(server.close)
-        self.client = lobsterdb.Client(server.url, server.token)
+        self.client = honkdb.Client(server.url, server.token)
         self.addCleanup(self.client.close)
         return server
 
@@ -110,7 +110,7 @@ class RealNames(unittest.TestCase):
                 for name in (f"a{sign}b", f"a{sign}", f"{sign}a"):
                     with self.subTest(json.dumps(name)):
                         for place in (("things", 1, [name]), (name, 1, ["a"])):
-                            with self.assertRaises(lobsterdb.RequestError):
+                            with self.assertRaises(honkdb.RequestError):
                                 client.edit(*place, self.fail)
 
 

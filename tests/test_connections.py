@@ -23,7 +23,7 @@ def hook(event, values):
         seen.append([event, str(place)])
 sys.addaudithook(hook)
 import asyncio, json, socket
-import lobsterdb
+import honkdb
 url, token, kind = json.loads(sys.stdin.read())
 FIELDS = [{"name": "s", "type": "string"}, {"name": "scan", "type": "file"}]
 def calls(client, name):
@@ -39,10 +39,10 @@ def calls(client, name):
     yield client.health()
     yield client.ready()
 async def run():
-    async with lobsterdb.AsyncClient(url, token) as client:
+    async with honkdb.AsyncClient(url, token) as client:
         return len([await one for one in calls(client, "second")])
 if kind == "sync":
-    with lobsterdb.Client(url, token) as client:
+    with honkdb.Client(url, token) as client:
         count = len(list(calls(client, "first")))
 elif kind == "async":
     count = asyncio.run(run())

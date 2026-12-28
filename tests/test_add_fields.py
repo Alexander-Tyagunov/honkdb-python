@@ -9,7 +9,7 @@ import pickle
 import unittest
 from typing import Any
 
-import lobsterdb
+import honkdb
 import programs
 import test_keys_real
 from support import MARKER, Attack, RealServer, answer, both, idle_of, result, silence
@@ -33,10 +33,8 @@ def is_read(request: bytes) -> bool:
 class AddFields(Attack):
     def shop(self) -> RealServer:
         """A server with collections and with a role of the database."""
-        server = RealServer(*SETUP["options"])
+        server = RealServer(*SETUP["options"], changes=SETUP["changes"])
         self.addCleanup(server.close)
-        with lobsterdb.Client(server.url, server.token) as client:
-            client.write(SETUP["changes"])
         return server
 
     @both
@@ -46,15 +44,15 @@ class AddFields(Attack):
             [added] = client.dry_run([NOTE]).added_fields
             self.assertEqual((added.collection, added.field, added.filled), ("orders", "note", 0))
             self.assertEqual((added.visible_to_roles, added.writable_by_roles), (["own"], ["own"]))
-            error = self.fails(lobsterdb.RolesCanUseError, lambda: client.write([NOTE]))
-            self.assertIsInstance(error, lobsterdb.RequestError)
+            error = self.fails(honkdb.RolesCanUseError, lambda: client.write([NOTE]))
+            self.assertIsInstance(error, honkdb.RequestError)
             self.assertEqual((error.code, error.status), ("roles_can_use", 409))
             self.assertIn("a person decides", str(error))
             self.assertNotIn("true", str(error).lower())
-            again = self.fails(lobsterdb.RolesCanUseError, lambda: client.write([NOTE]))
+            again = self.fails(honkdb.RolesCanUseError, lambda: client.write([NOTE]))
             self.assertEqual(str(again), str(error))
             unknown = self.fails(
-                lobsterdb.RequestError, lambda: client.query("orders | select note")
+                honkdb.RequestError, lambda: client.query("orders | select note")
             )
             self.assertEqual(unknown.code, "unknown_name")
 
@@ -71,7 +69,7 @@ class AddFields(Attack):
     def test_a_second_link(self, kind) -> None:
         server = self.shop()
         with kind(server.url, server.token) as client:
-            link = lobsterdb.SecondLink("orders", "gift", "products", "has(orders.product)")
+            link = honkdb.SecondLink("orders", "gift", "products", "has(orders.product)")
             self.assertEqual(client.dry_run([GIFT]).second_links, [link])
             saved = client.write([GIFT | {"roles_can_use": True}])
             self.assertEqual(saved.second_links, [link])
@@ -94,13 +92,13 @@ class AddFields(Attack):
         relay = relays.relay(relays.lost)
         with kind(relay.url, server.token) as client:
             change = NOTE | {"roles_can_use": True}
-            self.fails(lobsterdb.UnknownOutcomeError, lambda: client.write([change]))
+            self.fails(honkdb.UnknownOutcomeError, lambda: client.write([change]))
         self.assertEqual(len(relay.requests), 1)
 
     @both
     def test_new_fields_that_the_server_does_not_tell(self, kind) -> None:
         link = {"collection": "a", "field": "b", "target": "c", "use": "d"}
-        links = [lobsterdb.SecondLink("a", "b", "c", "d")]
+        links = [honkdb.SecondLink("a", "b", "c", "d")]
         for body, call in ((SAVED, "write"), (TRIED, "dry_run")):
             for change, members, added, second in (
                 (NOTE, {}, None, None),
@@ -135,7 +133,7 @@ class AddFields(Attack):
             fields = [ADDED | {"writable_by_roles": wrong}]
             server = self.false(answer(TRIED | {"added_fields": fields}))
             with kind(server.url, MARKER) as client:
-                self.fails(lobsterdb.ProtocolError, lambda c=client: c.dry_run([NOTE]))
+                self.fails(honkdb.ProtocolError, lambda c=client: c.dry_run([NOTE]))
 
     @both
     def test_the_client_never_adds_the_yes(self, kind) -> None:
@@ -144,7 +142,7 @@ class AddFields(Attack):
             for change, has_it in ((NOTE, False), (NOTE | {"roles_can_use": False}, True)):
                 before = len(server.requests)
                 for call in (client.dry_run, client.write, client.write):
-                    self.fails(lobsterdb.RolesCanUseError, lambda c=call, x=change: c([x]))
+                    self.fails(honkdb.RolesCanUseError, lambda c=call, x=change: c([x]))
                 sent = server.requests[before:]
                 self.assertEqual(len(sent), 3)
                 for one in sent:
@@ -168,7 +166,7 @@ class AddFields(Attack):
             for more in wrong:
                 changes = [{"op": "delete", "collection": "orders", "id": 1}, NOTE | more]
                 for call in (client.write, client.dry_run):
-                    error = self.fails(lobsterdb.ConfigError, lambda c=call, x=changes: c(x))
+                    error = self.fails(honkdb.ConfigError, lambda c=call, x=changes: c(x))
                     self.assertIn("in change 2, fi", str(error))
         self.assertEqual(server.requests, [])
 
@@ -213,18 +211,18 @@ class Unknown(Attack):
         broken = TRIED | {"more": "x", MARKER: MARKER}
         server = self.false(answer(broken))
         with kind(server.url, MARKER) as client:
-            self.fails(lobsterdb.ProtocolError, lambda: client.dry_run([NOTE]))
+            self.fails(honkdb.ProtocolError, lambda: client.dry_run([NOTE]))
         many = SAVED | {"new": list(range(5000))}
         server = self.false(answer(many))
         with kind(server.url, MARKER, max_values=1000) as client:
-            error = self.fails(lobsterdb.UnknownOutcomeError, lambda: client.write([NOTE]))
+            error = self.fails(honkdb.UnknownOutcomeError, lambda: client.write([NOTE]))
             self.assertEqual(error.reason, "answer_too_large")
         deep: Any = 1
         for _ in range(140):
             deep = [deep]
         server = self.false(answer({"version": "1", "new": deep}))
         with kind(server.url, MARKER) as client:
-            self.fails(lobsterdb.ProtocolError, client.info)
+            self.fails(honkdb.ProtocolError, client.info)
 
     @both
     def test_edit_sends_no_unknown_member(self, kind) -> None:
@@ -262,7 +260,7 @@ class Unknown(Attack):
                     kind(server.url, MARKER, write_keys=has_keys) as client,
                 ):
                     error = self.fails(
-                        lobsterdb.UnknownOutcomeError, lambda c=client, call=call: call(c)
+                        honkdb.UnknownOutcomeError, lambda c=client, call=call: call(c)
                     )
                     self.assertEqual((error.reason, error.status), (code, status))
                     self.assertIn("does not know the code, so the write can be saved", str(error))
@@ -280,7 +278,7 @@ class Unknown(Attack):
                 server = self.false(body)
                 with self.subTest(status, code=code), kind(server.url, MARKER) as client:
                     error = self.fails(
-                        lobsterdb.UnknownOutcomeError, lambda c=client: c.write([NOTE])
+                        honkdb.UnknownOutcomeError, lambda c=client: c.write([NOTE])
                     )
                     self.assertEqual(error.status, status)
                     self.assertNotIn("does not know", str(error))
@@ -291,8 +289,8 @@ class Unknown(Attack):
         for call in (lambda c: c.query("things"), lambda c: c.dry_run([NOTE])):
             server = self.false(refusal(409, "new_code"))
             with kind(server.url, MARKER) as client:
-                error = self.fails(lobsterdb.RequestError, lambda c=client, call=call: call(c))
-                self.assertIs(type(error), lobsterdb.RequestError)
+                error = self.fails(honkdb.RequestError, lambda c=client, call=call: call(c))
+                self.assertIs(type(error), honkdb.RequestError)
                 self.assertEqual(error.code, "new_code")
                 self.assertIsNone(error.detail)
 
@@ -306,7 +304,7 @@ class Unknown(Attack):
 
         server = self.false(reply)
         with kind(server.url, MARKER, write_keys=True) as client:
-            error = self.fails(lobsterdb.UnknownOutcomeError, lambda: client.write([NOTE]))
+            error = self.fails(honkdb.UnknownOutcomeError, lambda: client.write([NOTE]))
         self.assertEqual(error.reason, "connection_failed")
         self.assertEqual(sum(one.startswith(b"POST") for one in server.requests), 2)
 
@@ -335,7 +333,7 @@ class Unknown(Attack):
         for wrong in ({}, {"version": 1}, {"version": "1", "schema_changes": "add_fields"}):
             server = self.false(answer(wrong))
             with kind(server.url, MARKER) as client:
-                self.fails(lobsterdb.ProtocolError, client.info)
+                self.fails(honkdb.ProtocolError, client.info)
 
     @both
     def test_a_field_can_come_between_two_answers(self, kind) -> None:
@@ -354,7 +352,7 @@ class Unknown(Attack):
 
     @both
     def test_a_new_header_of_the_server_keeps_the_connection(self, kind) -> None:
-        for header, count in (("Lobster-New: 1", 1), ("X-New: 1", 2)):
+        for header, count in (("Honk-New: 1", 1), ("X-New: 1", 2)):
             server = self.false(answer(result([[1]], "int"), 200, header))
             with kind(server.url, MARKER) as client:
                 client.query("x")

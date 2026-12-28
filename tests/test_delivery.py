@@ -12,8 +12,8 @@ import unittest
 import warnings
 from unittest import mock
 
-import lobsterdb
-from lobsterdb import _async
+import honkdb
+from honkdb import _async
 from support import CLIENTS, MARKER, OK, WRITE, Attack, answer, both, is_query, result, silence
 
 
@@ -39,7 +39,7 @@ class Retries(Attack):
                 server = self.false(data, extra=extra)
                 with self.subTest(name), kind(server.url, MARKER, retries=5) as client:
                     error = self.fails(
-                        lobsterdb.UnknownOutcomeError, lambda c=client, a=action: a(c)
+                        honkdb.UnknownOutcomeError, lambda c=client, a=action: a(c)
                     )
                     self.assertTrue(error.reason)
                     self.assertEqual(len(server.requests), 1)
@@ -49,7 +49,7 @@ class Retries(Attack):
         server = self.false(OK)
         server.close()
         with kind(server.url, MARKER) as client:
-            self.fails(lobsterdb.ConnectionFailed, lambda: client.write(WRITE))
+            self.fails(honkdb.ConnectionFailed, lambda: client.write(WRITE))
 
     @both
     def test_a_read_tries_again_but_not_for_ever(self, kind) -> None:
@@ -59,17 +59,17 @@ class Retries(Attack):
             self.assertEqual(client.query("things").rows, [[1]])
         server = self.false(busy)
         with kind(server.url, MARKER, retries=2) as client:
-            self.fails(lobsterdb.BusyError, lambda: client.query("things"))
+            self.fails(honkdb.BusyError, lambda: client.query("things"))
             self.assertEqual(len(server.requests), 3)
         for wait in ("99999999", "3600", "9" * 5000, "Wed, 21 Oct 2099 07:28:00 GMT"):
             server = self.false(answer({}, 503, f"Retry-After: {wait}"))
             with kind(server.url, MARKER, timeout=3) as client:
                 start = time.monotonic()
-                self.fails(lobsterdb.BusyError, lambda c=client: c.query("things"))
+                self.fails(honkdb.BusyError, lambda c=client: c.query("things"))
                 self.assertLess(time.monotonic() - start, 1)
         server = self.false(answer({}, 500))
         with kind(server.url, MARKER) as client:
-            self.fails(lobsterdb.ServerError, lambda: client.query("things"))
+            self.fails(honkdb.ServerError, lambda: client.query("things"))
             self.assertEqual(len(server.requests), 1)
 
     @both
@@ -77,7 +77,7 @@ class Retries(Attack):
         server = self.false(OK)
         with kind(server.url, MARKER) as client:
             client.close()
-            self.fails(lobsterdb.ConfigError, lambda: client.query("things"))
+            self.fails(honkdb.ConfigError, lambda: client.query("things"))
         self.assertEqual(server.connections, 0)
 
 
@@ -85,7 +85,7 @@ class Sharing(Attack):
     @unittest.skipUnless(hasattr(os, "fork"), "needs fork")
     def test_a_child_process_uses_its_own_connection(self) -> None:
         server = self.false(OK)
-        with lobsterdb.Client(server.url, MARKER) as client:
+        with honkdb.Client(server.url, MARKER) as client:
             client.query("things")
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore", DeprecationWarning)
@@ -101,7 +101,7 @@ class Sharing(Attack):
         """Runs ``act`` in a task and cancels it when ``wait`` is over."""
 
         async def run() -> asyncio.CancelledError:
-            async with lobsterdb.AsyncClient(server.url, MARKER, **options) as client:
+            async with honkdb.AsyncClient(server.url, MARKER, **options) as client:
                 task = asyncio.create_task(act(client))
                 await wait()
                 task.cancel()
@@ -177,7 +177,7 @@ class Sharing(Attack):
         server = self.false(reply)
 
         async def run() -> None:
-            async with lobsterdb.AsyncClient(server.url, MARKER, max_connections=1) as client:
+            async with honkdb.AsyncClient(server.url, MARKER, max_connections=1) as client:
                 await client.query("things")
                 task = asyncio.create_task(client.query("slow"))
                 await asyncio.sleep(0.05)
@@ -206,7 +206,7 @@ class Sharing(Attack):
         with kind(server.url, MARKER, retries=0) as client:
             # More than the system keeps for a server that does not read: 8 MiB on macOS.
             content = bytes(20 << 20)
-            with self.assertRaises(lobsterdb.LobsterError):
+            with self.assertRaises(honkdb.HonkError):
                 client.upload_file("a", 1, "f", name="n", content=content)
             self.assertTrue(client.health())
         self.assertEqual(server.connections, 2)
@@ -230,7 +230,7 @@ class Sharing(Attack):
         server = self.false(OK)
 
         async def run() -> None:
-            async with lobsterdb.AsyncClient(server.url, MARKER) as client:
+            async with honkdb.AsyncClient(server.url, MARKER) as client:
                 loop = type(asyncio.get_running_loop())
                 with mock.patch.object(asyncio, "ProactorEventLoop", loop, create=True):
                     for _ in range(3):
@@ -253,7 +253,7 @@ class Sharing(Attack):
                 for options in ({"timeout": 0.2}, {"connect_timeout": 0.2, "retries": 0}):
                     start = time.monotonic()
                     with kind("https://example.com", MARKER, **options) as client:
-                        self.fails(lobsterdb.LobsterError, lambda c=client: c.write(WRITE))
+                        self.fails(honkdb.HonkError, lambda c=client: c.write(WRITE))
                     self.assertLess(time.monotonic() - start, 1)
 
     def test_many_tasks_get_their_own_answers_and_share_connections(self) -> None:
@@ -264,7 +264,7 @@ class Sharing(Attack):
         server = self.false(reply)
 
         async def run() -> None:
-            async with lobsterdb.AsyncClient(server.url, MARKER, max_connections=5) as client:
+            async with honkdb.AsyncClient(server.url, MARKER, max_connections=5) as client:
                 got = await asyncio.gather(*(client.query(f"q{at}") for at in range(200)))
                 self.assertEqual([one.rows for one in got], [[[f"q{at}"]] for at in range(200)])
 
@@ -273,19 +273,19 @@ class Sharing(Attack):
 
     def test_a_client_belongs_to_one_event_loop(self) -> None:
         last = answer(result([[1]], "int"), 200, "Connection: close")
-        client = lobsterdb.AsyncClient(self.false(last).url, MARKER)
+        client = honkdb.AsyncClient(self.false(last).url, MARKER)
         asyncio.run(client.query("things"))
-        self.fails(lobsterdb.ConfigError, lambda: asyncio.run(client.query("things")))
+        self.fails(honkdb.ConfigError, lambda: asyncio.run(client.query("things")))
 
     def test_a_full_pool_waits_only_until_the_time_is_over(self) -> None:
         server = self.false(lambda *_: (time.sleep(0.5), OK)[1])
-        with lobsterdb.Client(server.url, MARKER, max_connections=1) as client:
+        with honkdb.Client(server.url, MARKER, max_connections=1) as client:
             thread = threading.Thread(target=lambda: client.query("things"))
             thread.start()
             time.sleep(0.1)
-            self.fails(lobsterdb.RequestTimeout, lambda: client.query("things", timeout=0.1))
+            self.fails(honkdb.RequestTimeout, lambda: client.query("things", timeout=0.1))
             # It never was sent, so this is no unknown outcome.
-            self.fails(lobsterdb.RequestTimeout, lambda: client.write(WRITE, timeout=0.1))
+            self.fails(honkdb.RequestTimeout, lambda: client.write(WRITE, timeout=0.1))
             thread.join()
 
 

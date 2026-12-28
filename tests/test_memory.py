@@ -10,8 +10,8 @@ import traceback
 import unittest
 from typing import Any
 
-import lobsterdb
-from lobsterdb import Vector
+import honkdb
+from honkdb import Vector
 from support import MARKER, Attack, RealServer, answer, both, silence
 
 SAVED = {"committed": True, "inserted_ids": [], "change": 5}
@@ -107,7 +107,7 @@ class Memory(Attack):
             server = self.false(answer(SAVED | members))
             with self.subTest(members), kind(server.url, MARKER) as client:
                 error = self.fails(
-                    lobsterdb.UnknownOutcomeError, lambda c=client: c.remember("delivery", "x")
+                    honkdb.UnknownOutcomeError, lambda c=client: c.remember("delivery", "x")
                 )
                 self.assertEqual(error.operation, "remember")
             self.assertEqual(len(server.requests), 1)
@@ -116,10 +116,10 @@ class Memory(Attack):
     def test_a_false_repeated_answer_to_remember(self, kind) -> None:
         for members in ({}, {"notes": []}, {"notes": None}):
             for has_keys in (False, True):
-                server = self.false(answer(SAVED | members, 200, "Lobster-Replayed: yes"))
+                server = self.false(answer(SAVED | members, 200, "Honk-Replayed: yes"))
                 with kind(server.url, MARKER, write_keys=has_keys) as client:
                     self.fails(
-                        lobsterdb.UnknownOutcomeError, lambda c=client: c.remember("a", "x")
+                        honkdb.UnknownOutcomeError, lambda c=client: c.remember("a", "x")
                     )
                 self.assertEqual(len(server.requests), 1)
 
@@ -130,7 +130,7 @@ class Memory(Attack):
         new = KEPT | {"id": None}
         for body, call in ((SAVED, "write"), (TRIED, "dry_run")):
             is_write = call == "write"
-            error = lobsterdb.UnknownOutcomeError if is_write else lobsterdb.ProtocolError
+            error = honkdb.UnknownOutcomeError if is_write else honkdb.ProtocolError
             cases: list[tuple[list[Any], Any, Any]] = [
                 ([REMEMBER, other, REMEMBER], [KEPT, second], [12, 13]),
                 ([other], None, []),
@@ -163,7 +163,7 @@ class Memory(Attack):
                 server = self.false(lambda *_, data=data: data, extra=extra)
                 with kind(server.url, MARKER, write_keys=keys, retries=5) as client:
                     self.fails(
-                        lobsterdb.UnknownOutcomeError, lambda c=client: c.remember("a", "b")
+                        honkdb.UnknownOutcomeError, lambda c=client: c.remember("a", "b")
                     )
                 # There is also no question about keys before it.
                 self.assertEqual(len(server.requests), 1)
@@ -179,7 +179,7 @@ class Memory(Attack):
             server = self.false(silence)
             with kind(server.url, MARKER, retries=5) as client:
                 error = self.fails(
-                    lobsterdb.UnknownOutcomeError, lambda c=client, call=call: call(c)
+                    honkdb.UnknownOutcomeError, lambda c=client, call=call: call(c)
                 )
             self.assertEqual((error.operation, len(server.requests)), (name, 1))
 
@@ -187,7 +187,7 @@ class Memory(Attack):
                 if request.startswith(b"GET /v1/info "):
                     return INFO
                 is_first = sum(b"POST" in one for one in server.requests) == 1
-                return None if is_first else answer(SAVED, 200, "Lobster-Replayed: yes")
+                return None if is_first else answer(SAVED, 200, "Honk-Replayed: yes")
 
             server = self.false(reply)
             with kind(server.url, MARKER, write_keys=True) as client:
@@ -201,10 +201,10 @@ class Memory(Attack):
     @both
     def test_the_errors(self, kind) -> None:
         cases = [
-            (409, "note_exists", lobsterdb.NoteExistsError),
-            (409, "record_changed", lobsterdb.RecordChangedError),
-            (403, "not_allowed", lobsterdb.AuthError),
-            (404, "record_not_found", lobsterdb.RequestError),
+            (409, "note_exists", honkdb.NoteExistsError),
+            (409, "record_changed", honkdb.RecordChangedError),
+            (403, "not_allowed", honkdb.AuthError),
+            (404, "record_not_found", honkdb.RequestError),
         ]
         for status, code, wanted in cases:
             server = self.false(refusal(status, code))
@@ -219,11 +219,11 @@ class Memory(Attack):
                     self.assertIs(type(error), wanted)
                     self.assertEqual((error.code, error.status), (code, status))
             self.assertEqual(len(server.requests), 4)
-        self.assertTrue(issubclass(lobsterdb.NoteExistsError, lobsterdb.RequestError))
+        self.assertTrue(issubclass(honkdb.NoteExistsError, honkdb.RequestError))
         # Only the answer with both, the status and the code, has this class.
         with kind(self.false(refusal(400, "note_exists")).url, MARKER) as client:
-            error = self.fails(lobsterdb.RequestError, lambda: client.dry_run([REMEMBER]))
-            self.assertIs(type(error), lobsterdb.RequestError)
+            error = self.fails(honkdb.RequestError, lambda: client.dry_run([REMEMBER]))
+            self.assertIs(type(error), honkdb.RequestError)
 
     @both
     def test_a_wrong_version_is_not_sent(self, kind) -> None:
@@ -232,12 +232,12 @@ class Memory(Attack):
         wrong: tuple[Any, ...] = (None, True, "3", 0, -1, 1.0, 1 << 63, [1])
         with kind(server.url, MARKER) as client:
             for id in (None, 0, "1", True):
-                self.fails(lobsterdb.ConfigError, lambda i=id: client.forget(i, 1))
+                self.fails(honkdb.ConfigError, lambda i=id: client.forget(i, 1))
             for version in wrong:
-                error = self.fails(lobsterdb.ConfigError, lambda v=version: client.forget(1, v))
+                error = self.fails(honkdb.ConfigError, lambda v=version: client.forget(1, v))
                 self.assertIn("version must be the number that recall gave", str(error))
                 error = self.fails(
-                    lobsterdb.ConfigError, lambda v=version: client.remember("a", "b", replaces=v)
+                    honkdb.ConfigError, lambda v=version: client.remember("a", "b", replaces=v)
                 )
                 self.assertIn("replaces must be the version that recall gave", str(error))
             changes = [(place, "version")]
@@ -246,7 +246,7 @@ class Memory(Attack):
             for change, name in changes:
                 for call in (client.write, client.dry_run):
                     error = self.fails(
-                        lobsterdb.ConfigError, lambda c=call, x=change: c([REMEMBER, x])
+                        honkdb.ConfigError, lambda c=call, x=change: c([REMEMBER, x])
                     )
                     self.assertIn(f"in change 2, {name} must be the", str(error))
         self.assertEqual(server.requests, [])
@@ -267,11 +267,11 @@ class Memory(Attack):
                 lost: dict[str, Any] = {name: None}
                 changes = [REMEMBER | lost]
                 error = self.fails(
-                    lobsterdb.ConfigError, lambda x=lost: client.remember("a", "b", **x)
+                    honkdb.ConfigError, lambda x=lost: client.remember("a", "b", **x)
                 )
                 self.assertRegex(str(error), f": {name} must")
                 for call in (client.write, client.dry_run):
-                    error = self.fails(lobsterdb.ConfigError, lambda c=call, x=changes: c(x))
+                    error = self.fails(honkdb.ConfigError, lambda c=call, x=changes: c(x))
                     self.assertIn(f"in change 1, {name} must", str(error))
             self.assertEqual(server.requests, [])
             # The same words in another operation are fields of the program.
@@ -301,20 +301,20 @@ class Memory(Attack):
         with kind(server.url, MARKER) as client:
             for links in wrong_links:
                 self.fails(
-                    lobsterdb.ConfigError, lambda x=links: client.remember("a", "b", links=x)
+                    honkdb.ConfigError, lambda x=links: client.remember("a", "b", links=x)
                 )
                 for call in (client.write, client.dry_run):
                     changes = [REMEMBER | {"links": links}]
-                    self.fails(lobsterdb.ConfigError, lambda c=call, x=changes: c(x))
+                    self.fails(honkdb.ConfigError, lambda c=call, x=changes: c(x))
             for vector in vectors + not_vectors:
                 self.fails(
-                    lobsterdb.ConfigError, lambda x=vector: client.remember("a", "b", vector=x)
+                    honkdb.ConfigError, lambda x=vector: client.remember("a", "b", vector=x)
                 )
-                self.fails(lobsterdb.ConfigError, lambda x=vector: client.recall("a", vector=x))
+                self.fails(honkdb.ConfigError, lambda x=vector: client.recall("a", vector=x))
             for vector in raw:
                 for call in (client.write, client.dry_run):
                     changes = [REMEMBER | {"vector": vector}]
-                    self.fails(lobsterdb.ConfigError, lambda c=call, x=changes: c(x))
+                    self.fails(honkdb.ConfigError, lambda c=call, x=changes: c(x))
             self.assertEqual(server.requests, [])
             client.remember("delivery", "x", links=[])
         self.assertEqual(body_of(server.requests[0])["changes"], [REMEMBER | {"links": []}])
@@ -326,7 +326,7 @@ class Memory(Attack):
             server = self.false(lambda _, count: answer(FOUND) if count == 1 else None)
             with kind(server.url, MARKER, write_keys=keys, retries=5) as client:
                 client.recall()
-                self.fails(lobsterdb.UnknownOutcomeError, lambda c=client: c.remember("a", "b"))
+                self.fails(honkdb.UnknownOutcomeError, lambda c=client: c.remember("a", "b"))
             self.assertEqual((server.connections, len(server.requests)), (1, 2))
 
     @both
@@ -366,9 +366,9 @@ class Memory(Attack):
                 ):
                     try:
                         error: Any = call()
-                    except lobsterdb.LobsterError as caught:
+                    except honkdb.HonkError as caught:
                         error = caught
-                    self.assertIsInstance(error, lobsterdb.LobsterError)
+                    self.assertIsInstance(error, honkdb.HonkError)
                     # Without the variables of the program, as a log has it.
                     shown = "".join(traceback.format_exception(error))
                     shown += repr(error) + str(error) + repr(vars(error))
@@ -415,7 +415,7 @@ class Recall(Attack):
         for body in bodies:
             server = self.false(answer(body))
             with self.subTest(body), kind(server.url, MARKER) as client:
-                self.fails(lobsterdb.ProtocolError, lambda c=client: c.recall("x"))
+                self.fails(honkdb.ProtocolError, lambda c=client: c.recall("x"))
 
     @both
     def test_no_part_of_a_note_is_in_a_log(self, kind) -> None:
@@ -431,7 +431,7 @@ class Recall(Attack):
         for wrong in (note | {"version": "x"}, note | {"id": MARKER}, note | {"by": [MARKER]}):
             server = self.false(answer(FOUND | {"notes": [note, wrong]}))
             with kind(server.url, MARKER) as client:
-                self.fails(lobsterdb.ProtocolError, lambda c=client: c.recall())
+                self.fails(honkdb.ProtocolError, lambda c=client: c.recall())
 
     @both
     def test_it_is_a_read(self, kind) -> None:
@@ -443,7 +443,7 @@ class Recall(Attack):
         self.assertNotIn(b"Idempotency-Key", b"".join(server.requests))
         server = self.false(silence)
         with kind(server.url, MARKER, retries=0) as client:
-            self.fails(lobsterdb.ConnectionFailed, client.recall)
+            self.fails(honkdb.ConnectionFailed, client.recall)
 
     @both
     def test_a_blank_text_is_not_sent(self, kind) -> None:
@@ -461,11 +461,11 @@ class Recall(Attack):
                         lambda x=more: client.write([REMEMBER | x]),
                         lambda x=more: client.dry_run([REMEMBER | x]),
                     ):
-                        error = self.fails(lobsterdb.ConfigError, call)
+                        error = self.fails(honkdb.ConfigError, call)
                         self.assertIn(f"{name} must not be None or blank", str(error))
                 for name in ("text", "topic", "about", "space"):
                     error = self.fails(
-                        lobsterdb.ConfigError, lambda n=name, x=text: client.recall(**{n: x})
+                        honkdb.ConfigError, lambda n=name, x=text: client.recall(**{n: x})
                     )
                     self.assertIn(f"{name} must not be None or blank", str(error))
             self.assertEqual(server.requests, [])
@@ -484,17 +484,17 @@ class Recall(Attack):
         with kind(server.url, MARKER) as client:
             for name in names:
                 error = self.fails(
-                    lobsterdb.ConfigError, lambda n=name: client.recall(**{n: None})
+                    honkdb.ConfigError, lambda n=name: client.recall(**{n: None})
                 )
                 self.assertIn(f"{name} must not be None or blank", str(error))
-            self.fails(lobsterdb.ConfigError, lambda: client.recall(None))
+            self.fails(honkdb.ConfigError, lambda: client.recall(None))
         self.assertEqual(server.requests, [])
 
     @both
     def test_the_limits_of_an_answer(self, kind) -> None:
         many = FOUND | {"notes": [NOTE] * 200}
         with kind(self.false(answer(many)).url, MARKER, max_values=1000) as client:
-            error = self.fails(lobsterdb.ProtocolError, client.recall)
+            error = self.fails(honkdb.ProtocolError, client.recall)
             self.assertEqual(error.code, "answer_too_large")
 
     @both
@@ -505,7 +505,7 @@ class Recall(Attack):
                 self.assertIs(found.memory, wanted)
                 self.assertEqual(found.other, {})
         with kind(self.false(answer({"version": "9", "memory": 1})).url, MARKER) as client:
-            self.fails(lobsterdb.ProtocolError, client.info)
+            self.fails(honkdb.ProtocolError, client.info)
 
 
 class Real(unittest.TestCase):
@@ -513,7 +513,7 @@ class Real(unittest.TestCase):
         self.server = RealServer(content="demo")
         self.addCleanup(self.server.close)
         self.token = self.server.add_token("agent", "write")
-        with lobsterdb.Client(self.server.url, self.server.token) as client:
+        with honkdb.Client(self.server.url, self.server.token) as client:
             client.write([{"op": "create_memory"}])
 
     @both
@@ -537,20 +537,20 @@ class Real(unittest.TestCase):
             self.assertTrue(note.until and note.until.startswith("2099-01-02"))
             self.assertEqual(note.other, {})
 
-            with self.assertRaises(lobsterdb.NoteExistsError):
+            with self.assertRaises(honkdb.NoteExistsError):
                 client.remember("refund rule", "30 days.", about="customers")
             second = client.remember("refund rule", "30 days.", about="customers", replaces=1)
             self.assertEqual((second.id, second.version), (first.id, 2))
             # The same note a second time changes nothing.
             again = client.remember("refund rule", "30 days.", about="customers", replaces=1)
             self.assertEqual((again.version, again.changed), (2, False))
-            with self.assertRaises(lobsterdb.RecordChangedError):
+            with self.assertRaises(honkdb.RecordChangedError):
                 client.forget(note.id, 1)
             tried = client.dry_run([REMEMBER, {"op": "forget", "id": note.id, "version": 2}])
             assert tried.notes
             self.assertEqual((tried.notes[0].id, tried.notes[0].changed), (None, True))
             client.forget(note.id, 2)
-            with self.assertRaises(lobsterdb.RequestError) as caught:
+            with self.assertRaises(honkdb.RequestError) as caught:
                 client.forget(note.id, 2)
             self.assertEqual(caught.exception.code, "record_not_found")
             self.assertEqual(client.recall("refund").notes, [])
@@ -571,11 +571,11 @@ class Real(unittest.TestCase):
             self.assertEqual([note.id for note in found], [linked.id, cats.id])
             self.assertEqual([note.links for note in found], [[cats.id], []])
             for wrong in ([0, 0], [1.0] * 4097):
-                with self.assertRaises(lobsterdb.RequestError) as caught:
+                with self.assertRaises(honkdb.RequestError) as caught:
                     client.recall(vector=Vector("m", wrong))
                 self.assertEqual(caught.exception.code, "invalid_value")
             client.remember("large", "x", vector=Vector("m", [0.123456789] * 4096))
-            with self.assertRaises(lobsterdb.RequestError) as caught:
+            with self.assertRaises(honkdb.RequestError) as caught:
                 client.remember("a", "b", links=[999])
             self.assertEqual(caught.exception.code, "record_not_found")
 

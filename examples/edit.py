@@ -1,12 +1,12 @@
 import os
 
-import lobsterdb
+import honkdb
 
-with lobsterdb.Client("http://127.0.0.1:7600", os.environ["LOBSTER_TOKEN"]) as db:
+with honkdb.Client("http://127.0.0.1:7600", os.environ["HONK_TOKEN"]) as db:
     try:
         db.edit("items", 2, ["quantity"], lambda item: {"quantity": item["quantity"] + 1})
-    except lobsterdb.UnknownOutcomeError:
+    except honkdb.UnknownOutcomeError:
         raise SystemExit("Saved or not: look before you do it again") from None
-    except lobsterdb.LobsterError as error:
+    except honkdb.HonkError as error:
         raise SystemExit(f"Not saved: {error}") from None
     print("item 2 has one more")

@@ -11,8 +11,8 @@ import warnings
 from pathlib import Path
 from unittest import mock
 
-import lobsterdb
-from lobsterdb import _clock, _sync
+import honkdb
+from honkdb import _clock, _sync
 from support import MARKER, OK, WRITE, Attack, RealServer, answer, both, make_certificates
 
 
@@ -39,7 +39,7 @@ class Tls(Attack):
             client.describe()
         # The system does not know this authority.
         with kind(server.url, server.token) as client:
-            error = self.fails(lobsterdb.ConnectionFailed, client.describe)
+            error = self.fails(honkdb.ConnectionFailed, client.describe)
             self.assertEqual(error.code, "certificate_refused")
 
     @both
@@ -56,10 +56,10 @@ class Tls(Attack):
             server = self.false(OK, context=self.context(name))
             with self.subTest(name):
                 with kind(server.url, MARKER, ca=self.folder / "ca.pem") as client:
-                    error = self.fails(lobsterdb.ConnectionFailed, lambda c=client: c.query("x"))
+                    error = self.fails(honkdb.ConnectionFailed, lambda c=client: c.query("x"))
                     self.assertEqual(error.code, "certificate_refused")
                     self.assertEqual((server.requests, server.connections), ([], 1))
-                    self.fails(lobsterdb.ConnectionFailed, lambda c=client: c.write(WRITE))
+                    self.fails(honkdb.ConnectionFailed, lambda c=client: c.write(WRITE))
 
     @both
     def test_sdk_03_old_tls_is_refused(self, kind) -> None:
@@ -71,7 +71,7 @@ class Tls(Attack):
         context.set_ciphers("ALL:@SECLEVEL=0")
         server = self.false(OK, context=context)
         with kind(server.url, MARKER, ca=self.folder / "ca.pem", retries=0) as client:
-            self.fails(lobsterdb.ConnectionFailed, lambda: client.query("things"))
+            self.fails(honkdb.ConnectionFailed, lambda: client.query("things"))
         self.assertEqual(server.requests, [])
         # The server is not the reason: a program that permits the old version gets a connection.
         other = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
@@ -106,17 +106,17 @@ class Tls(Attack):
             # They add an authority, but the name must still fit.
             server = self.false(OK, context=wrong)
             with kind(server.url, MARKER) as client:
-                self.fails(lobsterdb.ConnectionFailed, lambda: client.query("things"))
+                self.fails(honkdb.ConnectionFailed, lambda: client.query("things"))
             self.assertEqual(server.requests, [])
 
     @both
     def test_a_repeat_looks_at_the_clocks_after_the_handshake(self, kind) -> None:
-        info = answer({"name": "lobsterdb", "idempotency": {"seconds": 3600}})
+        info = answer({"name": "honkdb", "idempotency": {"seconds": 3600}})
         saved = answer({"committed": True, "inserted_ids": [], "change": 2})
         now, connect, connect_async = (
             _clock.now,
             _sync._Connection.__init__,
-            lobsterdb.AsyncClient._connect,
+            honkdb.AsyncClient._connect,
         )
         for clock in (None, "wall", "steady"):
             writes = []
@@ -149,13 +149,13 @@ class Tls(Attack):
                 self.subTest(clock=clock),
                 mock.patch.object(_clock, "now", moved),
                 mock.patch.object(_sync._Connection, "__init__", after),
-                mock.patch.object(lobsterdb.AsyncClient, "_connect", after_async),
+                mock.patch.object(honkdb.AsyncClient, "_connect", after_async),
                 kind(server.url, MARKER, **options) as client,
             ):
                 if clock is None:
                     self.assertEqual(client.write(WRITE).change, 2)
                 else:
-                    self.fails(lobsterdb.UnknownOutcomeError, lambda c=client: c.write(WRITE))
+                    self.fails(honkdb.UnknownOutcomeError, lambda c=client: c.write(WRITE))
                 self.assertEqual(len(opened), 3)
                 self.assertEqual(len(writes), 2 if clock is None else 1)
 
@@ -163,11 +163,11 @@ class Tls(Attack):
     def test_plain_http_to_a_tls_server_and_back(self, kind) -> None:
         plain, tls = self.false(OK), self.false(OK, context=self.context("good"))
         with kind(f"https://127.0.0.1:{plain.port}", MARKER, retries=0) as client:
-            self.fails(lobsterdb.ConnectionFailed, lambda: client.query("things"))
+            self.fails(honkdb.ConnectionFailed, lambda: client.query("things"))
         self.assertGreater(len(plain.received), 0)
         self.assertNotIn(MARKER.encode(), plain.received)
         with kind(f"http://127.0.0.1:{tls.port}", MARKER, retries=0, timeout=5) as client:
-            self.fails(lobsterdb.LobsterError, lambda: client.query("things"))
+            self.fails(honkdb.HonkError, lambda: client.query("things"))
 
 
 if __name__ == "__main__":

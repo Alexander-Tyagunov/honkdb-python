@@ -12,8 +12,8 @@ from collections.abc import Iterator
 from typing import Any
 from unittest import mock
 
-import lobsterdb
-from lobsterdb import _decode
+import honkdb
+from honkdb import _decode
 from support import MARKER, WRITE, Attack, answer, both
 
 WRONG = [None, 7, 1.5, "x", True, [], {}, [None], [[]], [{}], ["x"], {"x": None}, {"x": {}}]
@@ -197,10 +197,10 @@ class Types(Attack):
                     try:
                         repr(call(client))
                         self.assertEqual(status, 200, shown)
-                    except lobsterdb.LobsterError as error:
+                    except honkdb.HonkError as error:
                         # The guard in ``Call`` is only for faults that nobody knows.
                         self.assertNotIn("not readable", f"{error} {error.detail}", shown)
-                        is_unknown = isinstance(error, lobsterdb.UnknownOutcomeError)
+                        is_unknown = isinstance(error, honkdb.UnknownOutcomeError)
                         if status == 200:
                             self.assertEqual(is_unknown, is_open(name, json.loads(text)), shown)
         self.assertGreater(count, 1000)
@@ -215,9 +215,9 @@ class Types(Attack):
                 mock.patch.object(_decode, "_object", side_effect=fault("PRIVATE")),
                 kind(server.url, MARKER) as client,
             ):
-                error = self.fails(lobsterdb.UnknownOutcomeError, lambda c=client: c.write(WRITE))
+                error = self.fails(honkdb.UnknownOutcomeError, lambda c=client: c.write(WRITE))
                 self.assertNotIn("PRIVATE", f"{error!r} {error}")
-                self.fails(lobsterdb.ProtocolError, lambda c=client: c.query("orders"))
+                self.fails(honkdb.ProtocolError, lambda c=client: c.query("orders"))
         self.assertEqual(len(server.requests), 2 * len(faults))
 
 

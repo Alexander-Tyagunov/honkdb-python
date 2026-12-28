@@ -9,7 +9,7 @@ This works only after the owner of the repository has turned it on. Until then, 
 contact the owner directly.
 
 A problem of the server or of a database file belongs to
-[LobsterDB](https://github.com/Alexander-Tyagunov/LobsterDB/blob/main/SECURITY.md).
+[HonkDB](https://github.com/Alexander-Tyagunov/HonkDB/blob/main/SECURITY.md).
 
 ## Supported versions
 
@@ -33,5 +33,5 @@ There is no release yet. Only the newest commit of the branch `main` gets correc
 - Your own variables, files and logs. The [guide](docs/guide.md#what-a-log-or-another-tool-can-see) says what a log can
   show.
 - The data on the server. The [document of
-  LobsterDB](https://github.com/Alexander-Tyagunov/LobsterDB/blob/main/SECURITY.md#what-lobsterdb-does-not-protect) says
+  HonkDB](https://github.com/Alexander-Tyagunov/HonkDB/blob/main/SECURITY.md#what-honkdb-does-not-protect) says
   what the database does not protect.

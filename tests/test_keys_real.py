@@ -8,7 +8,7 @@ import threading
 import unittest
 from collections.abc import Callable
 
-import lobsterdb
+import honkdb
 from support import Attack, FalseServer, RealServer, both
 
 THINGS = {
@@ -28,7 +28,7 @@ class KeysReal(Attack):
     def setUp(self) -> None:
         self.server = RealServer()
         self.addCleanup(self.server.close)
-        with lobsterdb.Client(self.server.url, self.server.token) as client:
+        with honkdb.Client(self.server.url, self.server.token) as client:
             client.write([THINGS])
 
     def forward(self, request: bytes) -> bytes:
@@ -57,7 +57,7 @@ class KeysReal(Attack):
         return self.false(reply, has_check=False)
 
     def count(self) -> int:
-        with lobsterdb.Client(self.server.url, self.server.token) as client:
+        with honkdb.Client(self.server.url, self.server.token) as client:
             return len(client.query("things").rows)
 
     def lost(self, request: bytes) -> None:
@@ -102,19 +102,19 @@ class KeysReal(Attack):
         before = self.count()
         relay = self.relay(self.lost)
         with kind(relay.url, self.server.token) as client:
-            self.fails(lobsterdb.UnknownOutcomeError, lambda: client.write(INSERT))
+            self.fails(honkdb.UnknownOutcomeError, lambda: client.write(INSERT))
         self.assertEqual(len(relay.requests), 1)
         self.assertEqual(self.count(), before + 1)
 
     @both
     def test_edit_saves_one_time(self, kind) -> None:
-        with lobsterdb.Client(self.server.url, self.server.token) as client:
+        with honkdb.Client(self.server.url, self.server.token) as client:
             [id] = client.write(INSERT).inserted_ids
         relay = self.relay(self.lost)
         with kind(relay.url, self.server.token, write_keys=True) as client:
             saved = client.edit("things", id, ["n"], lambda one: {"n": one["n"] + 1})
         self.assertTrue(saved.replayed)
-        with lobsterdb.Client(self.server.url, self.server.token) as client:
+        with honkdb.Client(self.server.url, self.server.token) as client:
             [[n]] = client.query("things | where id = $id | select n", {"id": id}).rows
         self.assertEqual(n, 2)
 
@@ -134,7 +134,7 @@ class KeysReal(Attack):
             return None if is_lost else data
 
         relay = self.false(reply, has_check=False)
-        results: list[lobsterdb.WriteResult] = []
+        results: list[honkdb.WriteResult] = []
 
         def work() -> None:
             with kind(relay.url, self.server.token, write_keys=True) as client:
@@ -157,7 +157,7 @@ class KeysReal(Attack):
             relay = self.relay()
             with kind(relay.url, token, write_keys=True) as client:
                 if role == "read":
-                    self.fails(lobsterdb.AuthError, lambda c=client: c.write(INSERT))
+                    self.fails(honkdb.AuthError, lambda c=client: c.write(INSERT))
                 else:
                     client.write(INSERT)
             self.assertIn(b"\r\nIdempotency-Key: ", relay.requests[1])

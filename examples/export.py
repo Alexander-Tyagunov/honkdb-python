@@ -3,10 +3,10 @@ import os
 import sys
 from pathlib import Path
 
-import lobsterdb
+import honkdb
 
 new, done = Path("orders.csv.new"), Path("orders.csv")
-with lobsterdb.Client("http://127.0.0.1:7600", os.environ["LOBSTER_TOKEN"]) as db:
+with honkdb.Client("http://127.0.0.1:7600", os.environ["HONK_TOKEN"]) as db:
     try:
         with (
             db.export("orders | sort id | select id, status, total") as orders,
@@ -18,7 +18,7 @@ with lobsterdb.Client("http://127.0.0.1:7600", os.environ["LOBSTER_TOKEN"]) as d
             for row in orders:
                 table.writerow(row)
                 count += 1
-    except lobsterdb.LobsterError as error:
+    except honkdb.HonkError as error:
         new.unlink(missing_ok=True)
         sys.exit(f"Not complete: {error}")
 # Only a complete file gets its name.

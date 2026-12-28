@@ -12,7 +12,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import lobsterdb
+import honkdb
 import programs
 from support import MARKER, FalseServer, RealServer, answer, make_certificates
 
@@ -66,13 +66,13 @@ def forward(port: int, request: bytes) -> bytes:
         while len(body) < int(length[1]):
             body += connection.recv(65536)
         # The false server in between adds the header again.
-        head = re.sub(rb"(?i)\r\nlobster-request-check: [0-9a-f]{32}", b"", head)
+        head = re.sub(rb"(?i)\r\nhonk-request-check: [0-9a-f]{32}", b"", head)
         return head + b"\r\n\r\n" + body
 
 
 class Examples(unittest.TestCase):
     def setUp(self) -> None:
-        folder = tempfile.TemporaryDirectory(prefix="lobster-sdk-")
+        folder = tempfile.TemporaryDirectory(prefix="honk-sdk-")
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
 
@@ -88,7 +88,7 @@ class Examples(unittest.TestCase):
         self.assertEqual(count, 1, name)
         (self.folder / name).write_text(code)
         variables |= {
-            "LOBSTER_TOKEN": token,
+            "HONK_TOKEN": token,
             "PYTHONPATH": str(programs.PACKAGE / "src"),
             "PYTHONDONTWRITEBYTECODE": "1",
         }
@@ -107,8 +107,8 @@ class Examples(unittest.TestCase):
     def test_sdk_17_an_example_reads_its_token_from_outside(self) -> None:
         for name in ROLES:
             text = (EXAMPLES / name).read_text()
-            self.assertRegex(text, r'os\.environ\["LOBSTER_TOKEN(_FILE)?"\]', name)
-            self.assertNotRegex(text, "lob_|localhost", name)
+            self.assertRegex(text, r'os\.environ\["HONK_TOKEN(_FILE)?"\]', name)
+            self.assertNotRegex(text, "hnk_|localhost", name)
             is_local = '"http://127.0.0.1:7600"' in text
             self.assertTrue(is_local or '"https://' in text, name)
 
@@ -182,12 +182,12 @@ class Examples(unittest.TestCase):
         token = server.add_token("agent", "write")
         with self.assertRaisesRegex(RuntimeError, "not_allowed"):
             self.run_example("memory.py", server.url, token)
-        with lobsterdb.Client(server.url, server.token) as client:
+        with honkdb.Client(server.url, server.token) as client:
             client.write([{"op": "create_memory"}])
             for name in ("memory.py", "memory_links.py"):
                 output = self.run_example(name, server.url, token)
                 self.assertEqual(output, answer_in(GUIDE, name))
-        with lobsterdb.Client(server.url, token) as client:
+        with honkdb.Client(server.url, token) as client:
             note = client.recall(topic="bakery").notes[0]
             client.remember("bakery", "It is closed.", replaces=note.version)
         with self.assertRaisesRegex(RuntimeError, "Another note is there"):
@@ -229,7 +229,7 @@ class Examples(unittest.TestCase):
             with self.subTest(authority):
                 try:
                     output = self.run_example(
-                        "connection.py", server.url, "", LOBSTER_TOKEN_FILE=str(secret)
+                        "connection.py", server.url, "", HONK_TOKEN_FILE=str(secret)
                     )
                 except RuntimeError as error:
                     self.assertFalse(is_known, error)
