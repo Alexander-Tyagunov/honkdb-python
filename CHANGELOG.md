@@ -65,3 +65,5 @@
   `ids` and `steps`, and `steps` in the result tells how it came to each note.
 - A number that is too large, such as `1e999`, is an error in the content of a website and in the `score` of a step.
   A `recall` can have 10,000 steps.
+- After Ctrl+C or an error from your own function for a signal while `Client` opens a connection, it closes the socket
+  at once. Before, Python closed it a moment later, with a `ResourceWarning`.

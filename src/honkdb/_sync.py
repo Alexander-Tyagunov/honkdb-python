@@ -66,13 +66,10 @@ class _Connection:
             if tls is not None:
                 self._socket.settimeout(_left(end))
                 # It is a new object, which must be in the list before the first byte goes out.
-                self._socket = _fork.guard(
-                    tls.wrap_socket(
-                        self._socket, server_hostname=endpoint.host, do_handshake_on_connect=False
-                    ),
-                    process,
-                    is_connected=True,
+                self._socket = tls.wrap_socket(
+                    self._socket, server_hostname=endpoint.host, do_handshake_on_connect=False
                 )
+                _fork.guard(self._socket, process, is_connected=True)
                 self._socket.do_handshake()
             elif self._socket.getpeername()[0] != endpoint.address:
                 raise inner(ConfigError("invalid_url", detail="http is only for this computer"))
@@ -159,6 +156,10 @@ def _connect(endpoint: Endpoint, end: float, process: int) -> socket.socket:
             if _call.is_foreign(error):
                 raise
             last = error
+        except BaseException:
+            # Ctrl+C or an error from a function for a signal.
+            connection.close()
+            raise
     raise last
 
 

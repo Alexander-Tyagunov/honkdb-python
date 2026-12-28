@@ -12,7 +12,7 @@ from pathlib import Path
 from unittest import mock
 
 import honkdb
-from honkdb import _clock, _sync
+from honkdb import _clock, _fork, _sync
 from support import MARKER, OK, WRITE, Attack, RealServer, answer, both, make_certificates
 
 
@@ -60,6 +60,28 @@ class Tls(Attack):
                     self.assertEqual(error.code, "certificate_refused")
                     self.assertEqual((server.requests, server.connections), ([], 1))
                     self.fails(honkdb.ConnectionFailed, lambda c=client: c.write(WRITE))
+
+    def test_an_error_before_the_handshake_closes_the_connection(self) -> None:
+        # The list keeps the sockets, so that Python does not close them on its own.
+        seen: list[socket.socket] = []
+        guard = _fork.guard
+
+        def stop(file, *values, **options):
+            seen.append(file)
+            if isinstance(file, ssl.SSLSocket):
+                raise KeyboardInterrupt
+            return guard(file, *values, **options)
+
+        server = self.false(OK, context=self.context("good"))
+        with (
+            honkdb.Client(server.url, MARKER, ca=self.folder / "ca.pem") as client,
+            mock.patch("honkdb._fork.guard", stop),
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            client.query("things")
+        self.assertIsInstance(seen[-1], ssl.SSLSocket)
+        self.assertEqual({one.fileno() for one in seen}, {-1})
+        self.assertEqual(server.requests, [])
 
     @both
     def test_sdk_03_old_tls_is_refused(self, kind) -> None:
