@@ -20,6 +20,7 @@ from ._model import (
     BackupResult,
     ConfigError,
     ConnectionFailed,
+    ContentResult,
     Download,
     DryRunResult,
     Hidden,
@@ -544,6 +545,26 @@ class AsyncClient:
                 )
             )
 
+    async def content(
+        self,
+        ask: str,
+        members: Mapping[str, Any] | None = None,
+        *,
+        timeout: float | None = None,
+    ) -> ContentResult:
+        """Reads the content of a website, such as ``content("pages", {"path": "index"})``.
+
+        With ``next`` in the result, there is more: ask again with the same members and these ones.
+
+        The client refuses a member that is ``None``, blank or an empty list, because without it the
+        answer would have other documents. Leave out what you do not need.
+
+        To change the content, use its operations in :meth:`write`.
+        """
+        return await self._run(
+            self._new_call(os.getpid(), _requests.content(ask, members), timeout)
+        )
+
     async def remember(
         self,
         topic: str,
@@ -556,6 +577,8 @@ class AsyncClient:
         pinned: bool | Missing = Missing.MISSING,
         until: str | datetime.date | Missing = Missing.MISSING,
         links: Sequence[int] | Missing = Missing.MISSING,
+        record: int | Missing = Missing.MISSING,
+        cites: Sequence[str] | Missing = Missing.MISSING,
         vector: Vector | Missing = Missing.MISSING,
         replaces: int | Missing = Missing.MISSING,
         reason: str | None = None,
@@ -569,6 +592,9 @@ class AsyncClient:
         The client refuses an option of the note that is ``None`` or blank. Leave out what the note
         does not have, because a note that lost its ``space`` or ``until`` would be another one.
 
+        ``record`` is the id of a record of the collection in ``about``. The note is then about this
+        record. ``cites`` has the records that show why it is true, such as ``"orders/17"``.
+
         The client sends it one time, also with ``write_keys``. After :class:`UnknownOutcomeError`,
         read the topic with :meth:`recall` first. If your text is there, it is saved. If not, decide
         again.
@@ -581,6 +607,8 @@ class AsyncClient:
             "pinned": pinned,
             "until": until,
             "links": links,
+            "record": record,
+            "cites": cites,
             "vector": vector,
             "replaces": replaces,
         }
@@ -600,6 +628,9 @@ class AsyncClient:
         from_others: bool | Missing = Missing.MISSING,
         limit: int | Missing = Missing.MISSING,
         max_bytes: int | Missing = Missing.MISSING,
+        record: int | Missing = Missing.MISSING,
+        ids: Sequence[int] | Missing = Missing.MISSING,
+        steps: bool | Missing = Missing.MISSING,
         timeout: float | None = None,
     ) -> RecallResult:
         """Finds notes in the memory for agents.
@@ -610,6 +641,10 @@ class AsyncClient:
 
         With ``space``, you get the notes of this space and those without one. Without it, you get
         only notes without a space.
+
+        With ``about`` and ``record``, the recall starts at this record: with its notes, those of
+        the records that it links to, of its collection and of the database. ``ids`` gives only
+        these notes. With ``steps=True``, ``steps`` of the result tells how it found each note.
 
         The client refuses a filter that is ``None`` or blank. Leave out what you do not need.
         """
@@ -623,6 +658,9 @@ class AsyncClient:
             "from_others": from_others,
             "limit": limit,
             "max_bytes": max_bytes,
+            "record": record,
+            "ids": ids,
+            "steps": steps,
         }
         return await self._run(self._new_call(os.getpid(), _requests.recall(filters), timeout))
 

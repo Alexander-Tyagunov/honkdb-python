@@ -36,6 +36,9 @@ ROLES = {
     "rename_field.py": "write",
     "memory.py": "write",
     "memory_links.py": "write",
+    "memory_record.py": "write",
+    "pages.py": "read",
+    "publish.py": "admin",
     "try_pattern.py": "read",
     "schema.py": "read",
     "export.py": "read",
@@ -115,7 +118,8 @@ class Examples(unittest.TestCase):
     def test_the_answers_are_those_of_the_guide(self) -> None:
         server = self.serve()
         tokens = {role: server.add_token(role, role) for role in ("read", "write")}
-        reads = [name for name, role in ROLES.items() if role == "read" and name != "connection.py"]
+        others = ("connection.py", "pages.py")
+        reads = [name for name, role in ROLES.items() if role == "read" and name not in others]
         for name in (*reads, "edit.py", "write.py", "add_fields.py", "load.py"):
             with self.subTest(name):
                 output = self.run_example(name, server.url, tokens[ROLES[name]])
@@ -184,7 +188,7 @@ class Examples(unittest.TestCase):
             self.run_example("memory.py", server.url, token)
         with honkdb.Client(server.url, server.token) as client:
             client.write([{"op": "create_memory"}])
-            for name in ("memory.py", "memory_links.py"):
+            for name in ("memory.py", "memory_links.py", "memory_record.py"):
                 output = self.run_example(name, server.url, token)
                 self.assertEqual(output, answer_in(GUIDE, name))
         with honkdb.Client(server.url, token) as client:
@@ -196,6 +200,40 @@ class Examples(unittest.TestCase):
         self.addCleanup(silent.close)
         with self.assertRaisesRegex(RuntimeError, "read the topic with recall first"):
             self.run_example("memory.py", silent.url, MARKER)
+
+    def test_the_content_of_a_website(self) -> None:
+        server = self.serve()
+        reader = server.add_token("reader", "read")
+        page = {
+            "document": True,
+            "slots": [{"name": "main"}],
+            "settings": [{"name": "title", "type": "text"}],
+            "template": [{"slot": "main"}],
+            "head": {"title": "title", "lang": "en"},
+        }
+        first = {"type": "page", "settings": {"title": "A page"}}
+        publish = {"op": "publish", "documents": [1, 2], "expected": None}
+        with honkdb.Client(server.url, server.token) as client:
+            client.write(
+                [
+                    {"op": "create_content"},
+                    {"op": "set_type", "name": "page", "definition": page},
+                    {"op": "add_document", "path": "index", "block": first},
+                    {"op": "add_document", "path": "about", "block": first},
+                ]
+            )
+            with self.assertRaisesRegex(RuntimeError, "record_not_found"):
+                self.run_example("pages.py", server.url, reader)
+            tried = client.dry_run([publish]).content
+            assert tried
+            client.write([publish | {"sha256": tried[0]["sha256"]}])
+            output = self.run_example("pages.py", server.url, reader)
+            self.assertEqual(output, answer_in(GUIDE, "pages.py"))
+            block = client.content("draft", {"document": 1}).answer["blocks"][0]["id"]
+            new = {"op": "set_block", "block": block, "seen": 1, "settings": {"title": "Home"}}
+            client.write([new])
+        output = self.run_example("publish.py", server.url, server.token)
+        self.assertEqual(output, answer_in(GUIDE, "publish.py"))
 
     def test_a_write_without_an_answer(self) -> None:
         server = self.serve()

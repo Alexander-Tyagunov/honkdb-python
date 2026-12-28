@@ -59,3 +59,7 @@
   Such a server can have saved the changes.
 - The client knows the codes `already_used`, `role_in_use` and `wrong_signature` of HonkDB. A write with one of them
   saved nothing.
+- `content` reads the content of a website, which is a draft in HonkDB. `write` and `dry_run` take its operations, and
+  their results have `content`. Before, the client refused the `expected` of `publish`, `go_back` and `set_type`.
+- A note can be about one record, with `about` and `record`, and name its proof in `cites`. `recall` takes `record`,
+  `ids` and `steps`, and `steps` in the result tells how it came to each note.

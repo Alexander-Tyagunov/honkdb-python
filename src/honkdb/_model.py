@@ -442,6 +442,9 @@ class WriteResult:
     """One for each ``remember``, in their order. It is ``None`` when the server does not tell them,
     as when it repeats an earlier answer. The whole write is saved. Do not send it again. Read the
     notes with ``recall`` if you need their id."""
+    content: list[dict[str, Any]] | None = field(default_factory=list, repr=False)
+    """What each change of the content of a website did, in their order: for example the id of a new
+    document. ``create_content`` has none. It is ``None`` in the same case as ``notes``."""
     other: Mapping[str, Any] = _others()
     """The members of the answer that this version does not read, as the server wrote them."""
 
@@ -477,6 +480,9 @@ class DryRunResult:
     """A text for a person: the risk of ``reuse_names``."""
     notes: list[SavedNote] | None = field(default_factory=list)
     """One for each ``remember``, or ``None`` when the server does not tell them."""
+    content: list[dict[str, Any]] | None = field(default_factory=list, repr=False)
+    """What each change of the content of a website would do. For a ``publish``, it has the
+    differences and the ``sha256`` that the real one needs."""
     other: Mapping[str, Any] = _others()
     """The members of the answer that this version does not read, as the server wrote them."""
 
@@ -509,7 +515,41 @@ class Note:
     pinned: bool = field(default=False, repr=False)
     links: list[int] = field(default_factory=list, repr=False)
     """The ids of the linked notes that this client can get."""
+    record: int | None = field(default=None, repr=False)
+    """The id of the record of ``about``, or ``None`` for a note about no single record."""
+    cites: list[str] = field(default_factory=list, repr=False)
+    """The records that the writer named as a proof and that this client can read."""
     other: Mapping[str, Any] = _others()
+
+
+@dataclass(frozen=True, slots=True)
+class RecallStep:
+    """How a recall came to a note or to a record. One of the two is not ``None``."""
+
+    note: int | None = field(repr=False)
+    """The id of a note. The note can be missing in ``notes``, for example when it had no room."""
+    record: str | None = field(repr=False)
+    """The name of a record, such as ``"orders/17"``."""
+    by: str
+    """``start`` for the record of the question, ``data`` for a record that it links to, ``about``
+    for a note about a record or a collection, ``words`` and ``meaning`` for the question, and
+    ``link`` for a link of a note. A later server can have more."""
+    from_step: int | None
+    """The position of the step before this one, or ``None`` for a first one."""
+    score: float | None
+    """Compare it only with the other scores of the same answer."""
+    other: Mapping[str, Any] = _others()
+
+
+@dataclass(frozen=True, slots=True)
+class ContentResult:
+    """The answer to a question about the content of a website. It is data that somebody wrote."""
+
+    answer: dict[str, Any] = field(repr=False)
+    """All members of the answer."""
+    next: dict[str, Any] | None = field(repr=False)
+    """``None`` for a complete answer. With another value, there is more: ask again with the same
+    members and these ones."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -522,6 +562,8 @@ class RecallResult:
     from_others: int
     """The number of notes that were left out because clients with a role of the database wrote
     them. A token with such a role always gets 0, which does not mean that there is none."""
+    steps: list[RecallStep] = field(default_factory=list, repr=False)
+    """The way of the recall. It is empty without ``steps=True``."""
     other: Mapping[str, Any] = _others()
 
 
