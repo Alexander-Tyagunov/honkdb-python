@@ -101,6 +101,7 @@ _USUAL_DEPTH = 8
 _MAX_ERROR = 256 << 10
 # HonkDB has no longer number, and Python needs very much time to read one.
 _MAX_DIGITS = 1000
+_MAX_STEPS = 10_000
 
 
 def _wrong(code: str | None = None, *, detail: str) -> ProtocolError:
@@ -422,15 +423,25 @@ def convert_column(rows: list[list[Any]], at: int, convert: Callable[[Any], Any]
         raise _wrong(detail="a value does not fit its type")
 
 
-def _with_floats(value: Any) -> Any:
+def _with_floats(value: Any, to_float: Callable[[Any], float] = float) -> Any:
     """Gives a value of the type json the usual Python numbers."""
     if type(value) is Decimal:
-        return float(value)
+        return to_float(value)
     if type(value) is list:
-        return [_with_floats(part) for part in value]
+        return [_with_floats(part, to_float) for part in value]
     if isinstance(value, dict):
-        return {name: _with_floats(part) for name, part in value.items()}
+        return {name: _with_floats(part, to_float) for name, part in value.items()}
     return value
+
+
+def _of_content(value: Any) -> Any:
+    """Gives a part of the content the usual Python numbers."""
+    try:
+        return _with_floats(value, _to_float)
+    except ValueError:
+        pass
+    # Python would read 1e999 as an infinite number.
+    raise _wrong(detail="the answer has a number that is too large")
 
 
 def _types(body: dict[str, Any]) -> Types:
@@ -621,7 +632,7 @@ def _content(body: dict[str, Any], sent: tuple[str, ...]) -> list[dict[str, Any]
     # The program could take the id of another document. An operation can also be new.
     if not count <= len(found) <= len(sent):
         raise _wrong(detail="the answer has not one result for each change of the content")
-    return [_with_floats(one) for one in found]
+    return [_of_content(one) for one in found]
 
 
 def write(answer: Answer, sent: tuple[str, ...] = ()) -> WriteResult:
@@ -835,14 +846,25 @@ def recalled(answer: Answer) -> RecallResult:
         if at % 1000 == 999:
             answer.check_time()
         notes.append(_note(source))
+    # The server leaves out an empty list.
+    steps = _list_of(body, "steps", dict, [])
+    if len(steps) > _MAX_STEPS:
+        raise too_large("steps", _MAX_STEPS, "")
     return RecallResult(
         notes=notes,
         more=_get(body, "more", int),
         from_others=_get(body, "from_others", int),
-        # The server leaves out an empty list.
-        steps=[_step(one, at) for at, one in enumerate(_list_of(body, "steps", dict, []))],
+        steps=[_step(one, at) for at, one in enumerate(steps)],
         other=_others(body, "notes", "more", "from_others", "steps"),
     )
+
+
+def _score(value: Any) -> float:
+    try:
+        return _to_float(value)
+    except (ValueError, ArithmeticError):
+        pass
+    raise _wrong(detail="the answer has no valid 'score'")
 
 
 def _step(source: dict[str, Any], at: int) -> RecallStep:
@@ -853,15 +875,12 @@ def _step(source: dict[str, Any], at: int) -> RecallStep:
     if before is not None and not 0 <= before < at:
         # A program that follows the steps back must come to an end.
         raise _wrong(detail="the answer has no valid 'from'")
-    score = source.get("score", 0)
-    if type(score) not in (int, Decimal):
-        raise _wrong(detail="the answer has no valid 'score'")
     return RecallStep(
         note=_id_in(source, "note") if "note" in source else None,
         record=_get(source, "record", str) if "record" in source else None,
         by=_get(source, "by", str),
         from_step=before,
-        score=float(score) if "score" in source else None,
+        score=_score(source["score"]) if "score" in source else None,
         other=_others(source, "note", "record", "by", "from", "score"),
     )
 
@@ -872,7 +891,7 @@ def content(answer: Answer) -> ContentResult:
     if place is not None and all(value is None for value in place.values()):
         # With such a place, a loop would read the same part again.
         raise _wrong(detail="the answer has no valid 'next'")
-    body = _with_floats(body)
+    body = _of_content(body)
     return ContentResult(answer=body, next=body.get("next"))
 
 

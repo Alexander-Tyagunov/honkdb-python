@@ -1,7 +1,7 @@
 # Compatibility
 
 The client is for version 1 of the HTTP API of HonkDB. The shared cases come from the commit
-`1bb5fe8d0517ac70cdddf0da8290171a2ff819bde6c24eacffa29b051a37e83a`. The tests ran with a server of it on
+`c24aa89345aaa9a456f275c2340da8b1e90da8eb6e93de4de13d2ff020eefbd8`. The tests ran with a server of it on
 Linux, without those that need IPv6. The last complete run was before the rename to HonkDB, on macOS on a Mac with an
 Apple processor, with a server of the commit `ee6c5cc0e9d56a5d81ddc4c42de4628958a6f6ae848610cf1bf7281753acd209`.
 
