@@ -14,6 +14,12 @@ SAVED = {"committed": True, "inserted_ids": [], "change": 5}
 TRIED = {"committed": False, "dry_run": True, "records": [], "more": 0}
 LONG = 9007199254740993
 PUBLISH = {"op": "publish", "documents": [1], "expected": None}
+# The hash of a type or of shared settings is not a comparison with a record.
+SHARED: list[Any] = [
+    {"op": "set_settings", "name": "spacing", "settings": [], "expected": None},
+    {"op": "delete_settings", "name": "spacing", "expected": "a hash"},
+    {"op": "delete_type", "name": "hero", "expected": "a hash"},
+]
 TYPES: list[dict[str, Any]] = [
     {
         "op": "set_type",
@@ -149,6 +155,8 @@ class Website(Attack):
                 ([{"op": "create_content"}], {}, []),
                 # The write can be saved, so a missing member is not an error.
                 ([PUBLISH], {}, None),
+                (SHARED, {"content": [one, two, one]}, [one, two, one]),
+                (SHARED, {"content": [one]}, error),
                 ([PUBLISH, PUBLISH], {"content": [one]}, error),
                 ([PUBLISH], {"content": [one, two]}, error),
                 ([PUBLISH], {"content": [1]}, error),
