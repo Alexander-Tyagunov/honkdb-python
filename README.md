@@ -14,6 +14,7 @@
 </p>
 
 <p align="center">
+  <a href="https://pypi.org/project/honkdb/"><img src="https://img.shields.io/pypi/v/honkdb?label=PyPI&color=2f8f5b" alt="The version on PyPI"></a>
   <a href="#compatibility"><img src="https://img.shields.io/badge/state-before%201.0-d98a1f" alt="State: before version 1.0"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/licence-Apache%202.0-3f70f2" alt="Licence: Apache 2.0"></a>
   <a href="#compatibility"><img src="https://img.shields.io/badge/Python-3.11%20or%20later-9c6b43" alt="Python 3.11 or later"></a>
