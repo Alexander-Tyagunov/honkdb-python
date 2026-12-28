@@ -25,8 +25,12 @@ and types for a type checker. It uses only the standard library.
 
 ## Install
 
-[honkdb.com/sdk/python](https://honkdb.com/sdk/python) has the command for a release. To use the source code, `pip`
-builds the package and gets the build tool `flit_core` for this:
+```bash
+pip install honkdb
+```
+
+The package is on [PyPI](https://pypi.org/project/honkdb/). To use the source code instead, `pip` builds the package and
+gets the build tool `flit_core` for this:
 
 ```bash
 git clone https://github.com/Alexander-Tyagunov/honkdb-python.git
