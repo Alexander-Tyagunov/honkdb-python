@@ -250,6 +250,10 @@ the new product has the id 501
 [server](https://github.com/Alexander-Tyagunov/HonkDB/blob/main/docs/server.md#requests) describes the other
 operations, such as `undo` and `create_collection`.
 
+**A client cannot change roles, triggers or scheduled actions.** The server refuses it with the code `not_allowed`, also
+for a token with the role `admin`, because such a change needs the signature of a
+[person](https://github.com/Alexander-Tyagunov/HonkDB/blob/main/docs/users.md). A dry run of it works.
+
 `inserted_ids` has one entry for each `insert`, in their order. **An entry can be `None`.** This happens only when the
 server repeats the answer to an earlier write, and the token can no longer read the record or somebody purged it. The
 other entries keep their places. A repeated answer has no `defaults`, and `defaults_complete` is `False`.
@@ -774,6 +778,9 @@ print(json.dumps(data))
   `create_memory` in a `write`, which takes the name in `collection`. Before that, other tokens get an `AuthError` with
   the code `not_allowed`, and `recall` finds nothing. A token with a role of the database needs a rule that permits the
   memory. An older version of HonkDB cannot open a database with a memory.
+- A token with the role `read` or `write` also needs the
+  [right to the notes](https://github.com/Alexander-Tyagunov/HonkDB/blob/main/docs/users.md#notes-of-agents). Without it,
+  the server answers as if the database had no notes.
 - **Do not save secrets in a note.** The server refuses only texts that look like some known keys.
 - `space` sorts notes, but it protects nothing: it does not stop another client that reads the notes.
 - `about` and `source` are claims of the writer. The server gives `by` and `role`.

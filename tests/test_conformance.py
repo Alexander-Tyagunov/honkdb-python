@@ -20,13 +20,13 @@ from urllib.parse import parse_qsl, unquote
 
 import honkdb
 import programs
-from support import RealServer, both
+from support import Person, RealServer, both
 
 CASES = programs.PACKAGE / "conformance"
-MEMBERS = set("name method path token json parts headers raw times answer".split())
+MEMBERS = set("name method path token signed json parts headers raw times answer".split())
 ANSWER_MEMBERS = set("status code json has lacks headers text same_as".split())
 # The client has no operation for these. A new address must be here or in ``action_of``.
-OTHER_PATHS = {"/v1/none", "/metrics"}
+OTHER_PATHS = {"/v1/none", "/metrics", "/v1/join", "/v1/sign", "/v1/renew", "/v1/users"}
 # The cases of this file select the key themselves, and a client does not let its caller do that.
 OTHER_FILES = {"repeat"}
 # Later cases need these changes, which have a key.
@@ -497,18 +497,29 @@ def prepare(case: dict[str, Any], client_of: Callable[[dict], Any]) -> tuple[Any
 
 
 class Conformance(unittest.TestCase):
-    def start(self, kind: Any, options: list[str], more: list[dict]) -> Callable[[str], Any]:
-        """Starts a server with the data of ``setup.json``. Returns a function for its clients."""
+    def start(
+        self, kind: Any, options: list[str], more: list[dict]
+    ) -> tuple[Callable[[dict], Any], dict[str, Person]]:
+        """Starts a server with the data of ``setup.json``.
+
+        Returns a function for its clients, and the people, who can sign.
+        """
         setup = read("setup")
-        server = RealServer(*setup["options"], *options)
+        changes = [*setup["changes"], *more]
+        server = RealServer(*setup["options"], *options, changes=changes)
         self.addCleanup(server.close)
-        with honkdb.Client(server.url, server.token) as client:
-            client.write([*setup["changes"], *more])
-        tokens = {"admin": server.token}
-        self.assertEqual(setup["tokens"]["admin"], "admin")
+        # The name of the person is in the notes and in the history.
+        server.remove_user("admin")
+        tokens: dict[str, str] = {}
+        people: dict[str, Person] = {}
         for name, role in setup["tokens"].items():
-            if name not in tokens:
-                tokens[name] = server.add_token(name, role)
+            knowledge = setup["knowledge"].get(name, "none")
+            if name in setup["people"]:
+                password = server.add_user(name, role, knowledge, "--person", "--again")
+                people[name] = Person(server, password)
+                tokens[name] = people[name].token
+            else:
+                tokens[name] = server.add_user(name, role, knowledge)
         clients: dict[str, Any] = {}
 
         def client_of(case: dict[str, Any]) -> Any:
@@ -523,7 +534,7 @@ class Conformance(unittest.TestCase):
                 self.addCleanup(clients[token].__exit__, None, None, None)
             return clients[token]
 
-        return client_of
+        return client_of, people
 
     def send(self, client: Any, case: dict[str, Any], action: Action) -> tuple[int, dict]:
         try:
@@ -542,14 +553,25 @@ class Conformance(unittest.TestCase):
     def check(self, kind: Any, name: str) -> Counter[str]:
         file = read(name)
         options = file.get("options", [])
-        client_of = self.start(kind, options, [])
-        other = self.start(kind, options, file["other"]) if "other" in file else None
+        client_of, people = self.start(kind, options, [])
+        other, others = None, {}
+        if "other" in file:
+            other, others = self.start(kind, options, file["other"])
         earlier: dict[str, str] = {}
         counts: Counter[str] = Counter()
         failures = []
         for case in file["cases"]:
             self.assertLessEqual(set(case), MEMBERS, case["name"])
             self.assertLessEqual(set(case["answer"]), ANSWER_MEMBERS, case["name"])
+            if case.get("signed"):
+                # The client cannot sign, but later cases need the change.
+                status, body = people[case["token"]].send(case["path"], case["json"])
+                if others:
+                    others[case["token"]].send(case["path"], case["json"])
+                if problems(case["answer"], status, body):
+                    failures.append(f"{case['name']}: {status} {body}")
+                counts["signed, without the client"] += 1
+                continue
             try:
                 client, action = prepare(case, client_of)
             except Left as reason:

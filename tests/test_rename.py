@@ -280,23 +280,26 @@ class Real(KeysReal):
     def test_a_right_that_goes_away_before_the_repeat(self, kind) -> None:
         roles = {"op": "set_roles", "roles": [{"name": "own", "rule": "read things; write things"}]}
         less = {"op": "set_roles", "roles": [{"name": "own", "rule": "read things"}]}
-        gone = {"op": "set_roles", "roles": []}
-        # Without the role, the token cannot ask about keys. So the client sends nothing again.
-        lost_role = (honkdb.UnknownOutcomeError, 1)
-        for name, change, (error, count) in (
-            ("write", less, (NO_ANSWER, 2)),
-            ("edit", less, (NO_ANSWER, 2)),
-            ("write", gone, lost_role),
-            ("edit", gone, lost_role),
+        # Without the user, the client cannot ask about keys. So it sends nothing again.
+        lost_user = (honkdb.UnknownOutcomeError, 1)
+        for name, is_gone, (error, count) in (
+            ("write", False, (NO_ANSWER, 2)),
+            ("edit", False, (NO_ANSWER, 2)),
+            ("write", True, lost_user),
+            ("edit", True, lost_user),
         ):
             self.setUp()
-            self.admin(INSERT[0], roles)
+            self.admin(INSERT[0])
+            self.server.write_signed(roles)
             token = self.server.add_token("own", "own")
             runs: list[int] = []
 
-            def lost(request: bytes, change=change) -> None:
+            def lost(request: bytes, is_gone=is_gone) -> None:
                 self.forward(request)
-                self.admin(change)
+                if is_gone:
+                    self.server.remove_user("own")
+                else:
+                    self.server.write_signed(less)
 
             relay = self.relay(lost)
             with kind(relay.url, token, write_keys=True) as client:

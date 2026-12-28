@@ -96,7 +96,8 @@ class Limits(unittest.TestCase):
             source = {"op": "create_collection", "collection": "source", "fields": FIELDS[:1]}
             triggers = [{"name": "deep", "rule": rule}]
             client.write([{"op": "keep_history", "days": 30}, source])
-            client.write([{"op": "set_triggers", "collection": "source", "triggers": triggers}])
+            change = {"op": "set_triggers", "collection": "source", "triggers": triggers}
+            server.write_signed(change)
             saved = client.write([{"op": "insert", "collection": "source", "record": {"n": 1}}])
             value = json.loads(text)
             self.assertEqual(client.query("things | select j").rows, [[value]])

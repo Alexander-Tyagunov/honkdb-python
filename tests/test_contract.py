@@ -424,7 +424,7 @@ class Contract(Attack):
                 method = found[1].upper()
             elif found := re.fullmatch(r"      x-read: (true|false)", line):
                 contract[method, path] = found[1] == "true"
-        self.assertEqual((sum(contract.values()), len(contract)), (14, 19))
+        self.assertEqual((sum(contract.values()), len(contract)), (16, 25))
         requests = {
             "query": _requests.query("things", None, None, None),
             "write": _requests.write(WRITE, None),
@@ -489,7 +489,8 @@ class Contract(Attack):
         # The list can be older than this client, so it says "later" for the newest calls.
         self.assertLessEqual(wanted, has)
         self.assertLessEqual(has - wanted, later)
-        self.assertLessEqual(later, has)
+        # The client has no call for the content of a website yet.
+        self.assertEqual(later - has, {"/v1/content"})
 
 
 if __name__ == "__main__":

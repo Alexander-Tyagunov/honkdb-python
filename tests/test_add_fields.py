@@ -33,10 +33,8 @@ def is_read(request: bytes) -> bool:
 class AddFields(Attack):
     def shop(self) -> RealServer:
         """A server with collections and with a role of the database."""
-        server = RealServer(*SETUP["options"])
+        server = RealServer(*SETUP["options"], changes=SETUP["changes"])
         self.addCleanup(server.close)
-        with honkdb.Client(server.url, server.token) as client:
-            client.write(SETUP["changes"])
         return server
 
     @both

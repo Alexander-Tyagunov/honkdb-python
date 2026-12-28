@@ -57,3 +57,5 @@
 - `schema` returns the collections, fields and rules that the token can see.
 - After `dry_run`, an answer that is not the one of a dry run is an `UnknownOutcomeError`, and not a `ProtocolError`.
   Such a server can have saved the changes.
+- The client knows the codes `already_used`, `role_in_use` and `wrong_signature` of HonkDB. A write with one of them
+  saved nothing.

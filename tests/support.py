@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
+import http.client
 import json
 import re
+import secrets
 import socket
 import tempfile
 import threading
@@ -26,8 +29,62 @@ from honkdb._requests import Request
 MARKER = "hnk_" + "marker" * 8
 
 
+class Person:
+    """A person who joins with a one-time password. The client can do neither this nor sign."""
+
+    def __init__(self, server: RealServer, password: str) -> None:
+        self._server = server
+        self.token = f"hnk_{secrets.token_hex(32)}"
+        self._key = server.folder / f"{self.token[4:12]}.pem"
+        public = self._key.with_suffix(".der")
+        programs.run("openssl", "genpkey", "-algorithm", "ed25519", "-out", self._key)
+        programs.run(
+            *("openssl", "pkey", "-in", self._key, "-pubout", "-outform", "DER", "-out", public)
+        )
+        body = {
+            "password": password,
+            "computer": "test",
+            "key_sha256": sha256(self.token.encode()),
+            # The key is the last part of its usual form.
+            "confirm_key": public.read_bytes()[-32:].hex(),
+        }
+        status, answer = self._post("/v1/join", json.dumps(body).encode(), {})
+        assert status == 200, answer
+
+    def send(self, path: str, body: Any) -> tuple[int, dict[str, Any]]:
+        """Sends a request with the signature that docs/api/README.md of HonkDB describes."""
+        data = json.dumps(body).encode()
+        headers = {"Authorization": f"Bearer {self.token}"}
+        _, given = self._post("/v1/sign", b"", headers)
+        lines = ["honk-signature-1", given["instance"], given["value"], f"POST {path}"]
+        text, signed = self._key.with_suffix(".txt"), self._key.with_suffix(".sig")
+        text.write_bytes("".join(f"{line}\n" for line in [*lines, sha256(data)]).encode())
+        programs.run(
+            *("openssl", "pkeyutl", "-sign", "-rawin", "-inkey", self._key),
+            *("-in", text, "-out", signed),
+        )
+        headers["Honk-Signature"] = f"{given['value']}.{signed.read_bytes().hex()}"
+        return self._post(path, data, headers)
+
+    def _post(self, path: str, data: bytes, headers: dict[str, str]) -> tuple[int, dict[str, Any]]:
+        if data:
+            headers = headers | {"Content-Type": "application/json"}
+        connection = http.client.HTTPConnection("127.0.0.1", self._server.port, timeout=60)
+        with contextlib.closing(connection):
+            connection.request("POST", path, data, headers)
+            answer = connection.getresponse()
+            return answer.status, json.loads(answer.read())
+
+
+def sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
 class RealServer:
-    """``honk serve`` with an empty database, or with the shop when ``content`` is "demo"."""
+    """``honk serve`` with an empty database, or with the shop when ``content`` is "demo".
+
+    The owner of the file makes the ``changes`` before the start.
+    """
 
     def __init__(
         self,
@@ -35,11 +92,17 @@ class RealServer:
         tls: Path | None = None,
         listen: str = "127.0.0.1:0",
         content: str = "new",
+        changes: list[dict[str, Any]] | None = None,
     ) -> None:
         self._folder = tempfile.TemporaryDirectory(prefix="honk-sdk-")
         self.folder = Path(self._folder.name)
         self.db = self.folder / "shop.honk"
         self.command(content, self.db)
+        if changes:
+            file = self.folder / "changes.json"
+            file.write_text(json.dumps({"changes": changes}), "utf-8")
+            self.command("schema", "apply", self.db, "--file", file)
+        self._owner: Person | None = None
         self.token = self.add_token("admin", "admin")
         if tls:
             arguments += ("--tls-cert", str(tls / "cert.pem"), "--tls-key", str(tls / "key.pem"))
@@ -72,7 +135,25 @@ class RealServer:
         return programs.run("honk", *arguments)
 
     def add_token(self, name: str, role: str) -> str:
-        return self.command("token", "add", self.db, name, "--role", role, "--days", "1")
+        """Adds an app that can also use the notes of agents, as far as its role permits it."""
+        return self.add_user(name, role, {"read": "use", "write": "add"}.get(role, "none"))
+
+    def add_user(self, name: str, role: str, knowledge: str, *more: str) -> str:
+        """Returns the token of an app, or the one-time password of a person."""
+        options = ("--role", role, "--knowledge", knowledge, "--days", "1", *more)
+        return self.command("user", "add", self.db, name, *options)
+
+    def add_person(self, name: str, role: str, knowledge: str) -> Person:
+        return Person(self, self.add_user(name, role, knowledge, "--person"))
+
+    def remove_user(self, name: str) -> None:
+        self.command("user", "remove", self.db, name)
+
+    def write_signed(self, *changes: dict[str, Any]) -> None:
+        """Writes with the signature of a person, which a change of a role needs."""
+        self._owner = self._owner or self.add_person("owner", "admin", "none")
+        status, answer = self._owner.send("/v1/write", {"changes": changes})
+        assert status == 200, answer
 
     def close(self) -> None:
         self._process.terminate()
