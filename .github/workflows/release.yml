@@ -79,7 +79,8 @@ jobs:
           cd dist
           test "$(sha256sum -- *)" = "$SUMS"
       # PyPI knows this workflow as a "trusted publisher", so there is no token.
-      - uses: pypa/gh-action-pypi-publish@aef6c9b6e301dc803e1bc9133e9ce67ae9b0906b # v1.14.3
+      # Name the commit of the version, not the hash of its tag: the image has this name.
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
 
   # The tag and the page of the version on GitHub, after the package is public.
   tag:
