@@ -13,7 +13,7 @@ A problem of the server or of a database file belongs to
 
 ## Supported versions
 
-There is no release yet. Only the newest commit of the branch `main` gets corrections.
+Only the newest version gets corrections.
 
 ## What the client does
 

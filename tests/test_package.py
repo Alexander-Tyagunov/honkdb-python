@@ -58,8 +58,8 @@ class Package(unittest.TestCase):
         self.assertEqual(project["dependencies"], [])
         self.assertNotIn("optional-dependencies", project)
         self.assertNotIn("scripts", project)
-        # An index refuses a package with this line, so nobody uploads it by mistake.
-        self.assertIn("Private :: Do Not Upload", project["classifiers"])
+        self.assertEqual(project["name"], "honkdb")
+        self.assertTrue(project["urls"]["Source"].endswith("/Alexander-Tyagunov/honkdb-python"))
 
     def test_bld_02_05_the_build_tool_has_one_version_and_a_hash(self) -> None:
         build = SETTINGS["build-system"]

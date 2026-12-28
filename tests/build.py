@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import os
+import re
+import shutil
 import sys
 import tarfile
+import tempfile
 import zipfile
 from pathlib import Path
+from types import ModuleType
 
 from test_package import FILES, PRIVATE, SOURCE, VERSION
 
@@ -53,11 +57,39 @@ def check(found: dict[str, bytes], expected: list[str]) -> None:
             raise SystemExit(f"{name} is not the file of this folder")
 
 
+def absolute(text: str) -> str:
+    """The README with complete addresses, because PyPI shows it without the other files."""
+    place = "Alexander-Tyagunov/honkdb-python"
+    pages = f"https://github.com/{place}/blob/v{VERSION}/"
+    pictures = f"https://raw.githubusercontent.com/{place}/v{VERSION}/"
+
+    def change(match: re.Match[str]) -> str:
+        before, path = match[1], match[2]
+        if re.match(r"[a-z]+:|#|/", path):
+            return match[0]
+        is_picture = re.search(r"\.(png|svg|jpe?g|gif|webp|avif)$", path)
+        return before + (pictures if is_picture else pages) + path.removeprefix("./")
+
+    text = re.sub(r"(\]\()([^)\s]+)", change, text)
+    return re.sub(r"(\b(?:src|href|srcset)=\")([^\"\s]+)", change, text)
+
+
 def main(folder: Path) -> None:
     from flit_core import buildapi
 
     folder.mkdir(parents=True, exist_ok=True)
-    os.chdir(SOURCE.parent)
+    with tempfile.TemporaryDirectory() as work:
+        for name in ("LICENSE", "README.md", "pyproject.toml"):
+            shutil.copy(SOURCE.parent / name, work)
+        shutil.copytree(SOURCE, Path(work) / "src", ignore=shutil.ignore_patterns("__pycache__"))
+        readme = Path(work) / "README.md"
+        readme.write_text(absolute(readme.read_text("utf-8")), "utf-8")
+        os.chdir(work)
+        build(folder, buildapi)
+        os.chdir(SOURCE.parent)
+
+
+def build(folder: Path, buildapi: ModuleType) -> None:
     wheel = folder / buildapi.build_wheel(str(folder))
     sdist = folder / buildapi.build_sdist(str(folder))
     check(read_wheel(wheel), WHEEL)
