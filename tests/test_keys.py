@@ -438,6 +438,32 @@ class Keys(Base):
                     self.check_stop(error, lambda c=client: c.write(WRITE), notes)
                 self.assertEqual(kinds_of(server), kinds)
 
+    @both
+    def test_an_error_after_a_signal_closes_a_new_connection(self, kind) -> None:
+        # The list keeps the sockets, so that Python does not close them on its own.
+        seen: list[socket.socket] = []
+
+        def connect(found: socket.socket, _address: object) -> None:
+            seen.append(found)
+            signal.raise_signal(signal.SIGUSR1)
+
+        async def sock_connect(_loop: object, found: socket.socket, _address: object) -> None:
+            connect(found, None)
+
+        loop = asyncio.SelectorEventLoop
+        is_sync = kind is honkdb.Client
+        with (
+            mock.patch("honkdb._sync.socket.socket.connect", connect)
+            if is_sync
+            else mock.patch.object(loop, "sock_connect", sock_connect)
+        ):
+            for error in (LookupError("stop"), ConnectionResetError("stop")):
+                self.raise_on_signal(error)
+                server = self.serve(SAVED)
+                with self.subTest(error), kind(server.url, MARKER) as client:
+                    self.check_stop(error, lambda c=client: c.write(WRITE), [])
+        self.assertEqual([one.fileno() for one in seen], [-1, -1])
+
     def test_after_a_signal_the_client_tries_no_other_address(self) -> None:
         error = ConnectionResetError("stop")
         self.raise_on_signal(error)
