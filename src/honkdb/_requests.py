@@ -665,7 +665,9 @@ def _has_wrong_id(change: object) -> bool:
 
 
 # For these, ``expected`` is the version that visitors see, or the hash of a type, and not a record.
-_NO_RECORD = ("publish", "go_back", "set_type")
+_NO_RECORD = (
+    *("publish", "go_back", "set_type", "delete_type", "set_settings", "delete_settings"),
+)
 
 
 def _has_wrong_expected(change: object) -> bool:
